@@ -1,0 +1,717 @@
+// 通话同传 LiveCallTranslate v1.0.0
+// 同声传译通话软件：Teams / WhatsApp / Telegram（软件版与网页版）。
+// 正常模式：软件内直通（麦→虚拟麦，对方进程抓声→耳机）
+// 翻译模式：Gemini Live 双会话（A 中→英→虚拟麦，B 对方→中文字幕+语音→耳机）
+// 不改系统默认设备、不禁用设备；Key 只经设置填入、DPAPI 加密保存。
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using System.Reflection;
+
+[assembly: AssemblyTitle("通话同传 LiveCallTranslate")]
+[assembly: AssemblyProduct("LiveCallTranslate")]
+[assembly: AssemblyDescription("Simultaneous interpretation for Teams/WhatsApp/Telegram calls")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+
+namespace LiveCallTranslate
+{
+    static class Program
+    {
+        public const string Version = "1.0.0";
+        public const string AppName = "通话同传";
+        public const string UpdateUrl = "https://github.com/softova/LiveCallTranslate/releases";
+
+        [DllImport("user32.dll")]
+        static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+        [DllImport("kernel32.dll")]
+        static extern bool FreeConsole();
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch { } // PerMonitorV2
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            // 控制台子系统编译（命令行验收 stdin/stdout 直通）；界面模式隐藏控制台
+            if (args.Length == 0) { try { FreeConsole(); } catch { } }
+            if (args.Length > 0 && args[0] == "--selftest")
+                return SelfTest.RunConsole();
+            if (args.Length > 0 && args[0] == "--test-normal")
+                return Acceptance.TestNormal();
+            if (args.Length > 0 && (args[0] == "--test-key-stdin" || args[0] == "--test-session-stdin"))
+            {
+                var stdin = Console.OpenStandardInput();
+                var bytes = new List<byte>(); int b;
+                while ((b = stdin.ReadByte()) >= 0 && b != '\n')
+                    if (b != '\r') bytes.Add((byte)b);
+                string k = Encoding.UTF8.GetString(bytes.ToArray()).Trim();
+                if (args[0] == "--test-key-stdin")
+                    Console.WriteLine(LiveProbe.TestKey(k, 30000));
+                var live = new LiveSession(k, "en");
+                live.Status += st => Console.WriteLine("session status " + st);
+                live.Error += (stage, msg) => Console.WriteLine("session error " + stage + ": " + msg);
+                live.Start();
+                for (int i = 0; i < 300 && !live.IsReady; i++) Thread.Sleep(100);
+                bool ready = live.IsReady;
+                Console.WriteLine("session ready=" + ready);
+                live.Dispose();
+                return ready ? 0 : 1;
+            }
+            if (args.Length > 0 && args[0] == "--test-translate")
+                return Acceptance.TestTranslate(args);
+
+            var form = new MainForm();
+            Application.Run(form);
+            return 0;
+        }
+    }
+
+    enum Mode { Off, Normal, Translate }
+
+    // ---------------- 通话进程识别 ----------------
+    static class CallApps
+    {
+        // 进程名 -> 显示名（客户端优先，其次浏览器网页版）
+        static readonly string[][] Known =
+        {
+            new[] { "ms-teams", "Teams" },
+            new[] { "Teams", "Teams" },
+            new[] { "WhatsApp.Root", "WhatsApp" },
+            new[] { "WhatsApp", "WhatsApp" },
+            new[] { "Telegram", "Telegram" },
+            new[] { "chrome", "Chrome 网页通话" },
+            new[] { "msedge", "Edge 网页通话" },
+        };
+
+        public static bool Detect(out int pid, out string label)
+        {
+            pid = 0; label = "";
+            foreach (var k in Known)
+            {
+                try
+                {
+                    var ps = Process.GetProcessesByName(k[0]);
+                    if (ps.Length > 0)
+                    {
+                        // 主进程取工作集最大者（浏览器主进程树根近似）
+                        Process best = ps[0];
+                        foreach (var p in ps)
+                        {
+                            try { if (p.WorkingSet64 > best.WorkingSet64) best = p; } catch { }
+                        }
+                        pid = best.Id; label = k[1];
+                        return true;
+                    }
+                }
+                catch { }
+            }
+            return false;
+        }
+    }
+
+    // ---------------- 控制器：模式管线 ----------------
+    class Controller : IDisposable
+    {
+        public Mode CurrentMode = Mode.Off;
+        public string StatusText = "未启动";
+        public string CaptureMethod = "—";
+        public string EngineState = "—";
+        public double MicLevel, PeerLevel;
+        public event Action<string, string> Subtitle; // (original, translated)
+        public event Action<string> StatusChanged;
+
+        AppSettings _s;
+        CaptureStream _mic, _peer;
+        RenderStream _cable, _ear;
+        LiveSession _liveA, _liveB;
+        System.Threading.Timer _watchdog;
+        DateTime _peerStartedUtc;
+        bool _peerFellBack;
+        DateTime _lastAudioToCableUtc = DateTime.MinValue;
+        string _origLine = "", _transLine = "";
+        readonly object _lock = new object();
+
+        public Controller(AppSettings s) { _s = s; }
+
+        void SetStatus(string t)
+        {
+            StatusText = t;
+            var h = StatusChanged; if (h != null) h(t);
+        }
+
+        string MicId()
+        {
+            if (!string.IsNullOrEmpty(_s.MicEndpointId) &&
+                AudioDevices.FindById(_s.MicEndpointId) != null)
+                return _s.MicEndpointId;
+            // 自动推荐：非 CABLE 的录音端点优先（有线耳麦），其次默认
+            foreach (var e in AudioDevices.ListEndpoints(false))
+                if (e.Name.IndexOf("CABLE", StringComparison.OrdinalIgnoreCase) < 0)
+                    return e.Id;
+            var d = AudioDevices.DefaultEndpoint(false);
+            return d != null ? d.Id : null;
+        }
+
+        string EarId()
+        {
+            if (!string.IsNullOrEmpty(_s.EarEndpointId) &&
+                AudioDevices.FindById(_s.EarEndpointId) != null)
+                return _s.EarEndpointId;
+            foreach (var e in AudioDevices.ListEndpoints(true))
+                if (e.Name.IndexOf("CABLE", StringComparison.OrdinalIgnoreCase) < 0)
+                    return e.Id;
+            var d = AudioDevices.DefaultEndpoint(true);
+            return d != null ? d.Id : null;
+        }
+
+        public void SetMode(Mode mode)
+        {
+            lock (_lock)
+            {
+                StopAllLocked();
+                CurrentMode = mode;
+                if (mode == Mode.Off) { SetStatus("已停止"); EngineState = "—"; return; }
+                try { StartLocked(mode); }
+                catch (Exception ex)
+                {
+                    SetStatus("启动失败：" + Redact.Clean(ex.Message));
+                    CurrentMode = Mode.Off;
+                }
+            }
+        }
+
+        void StartLocked(Mode mode)
+        {
+            var cable = AudioDevices.FindCableInput();
+            if (cable == null)
+                throw new Exception("未找到虚拟麦 CABLE Input，请先安装 VB-CABLE（官方原包）");
+            _cable = RenderStream.ForEndpoint(cable.Id);
+            _cable.Gain = _s.MyVoiceOn ? _s.MyVoiceVol / 100.0 : 0;
+            _cable.Start();
+
+            string earId = EarId();
+            if (earId != null)
+            {
+                _ear = RenderStream.ForEndpoint(earId);
+                _ear.Gain = _s.PeerVoiceOn ? _s.PeerVoiceVol / 100.0 : 0;
+                _ear.Start();
+            }
+
+            // 对方声音：按进程抓取 INCLUDE，失败/全零降级 EXCLUDE
+            StartPeerCaptureLocked();
+
+            string micId = MicId();
+            if (micId == null) throw new Exception("未找到可用麦克风");
+            _mic = CaptureStream.ForEndpoint(micId);
+
+            if (mode == Mode.Normal)
+            {
+                EngineState = "直通（无引擎）";
+                _mic.Frames += frames =>
+                {
+                    MicLevel = Rms(frames);
+                    if (_s.MyVoiceOn && _cable != null) _cable.Write(frames);
+                };
+                if (_peer != null)
+                    _peer.Frames += frames =>
+                    {
+                        PeerLevel = Rms(frames);
+                        if (_s.PeerVoiceOn && _ear != null) _ear.Write(frames);
+                    };
+                _mic.Start();
+                SetStatus("正常模式：原声直通中");
+            }
+            else
+            {
+                if (_s.EngineTier != "GeminiLive")
+                    throw new Exception("当前档位「" + _s.EngineTier + "」尚未实现，请在设置里选 Gemini Live");
+                string key = SettingsStore.GetApiKey(_s);
+                if (string.IsNullOrEmpty(key))
+                    throw new Exception("未填谷歌 API Key：请打开设置填入（本机加密保存）");
+                EngineState = "Gemini Live 双会话连接中…";
+                _liveA = new LiveSession(key, "en");
+                _liveB = new LiveSession(key, "zh");
+                WireLive(_liveA, true);
+                WireLive(_liveB, false);
+                _liveA.Start(); _liveB.Start();
+
+                _mic.Frames += frames =>
+                {
+                    MicLevel = Rms(frames);
+                    if (_s.MyVoiceOn && _liveA != null) _liveA.SendAudio48k(frames);
+                };
+                if (_peer != null)
+                    _peer.Frames += frames =>
+                    {
+                        PeerLevel = Rms(frames);
+                        if (_liveB != null) _liveB.SendAudio48k(frames);
+                    };
+                _mic.Start();
+                SetStatus("翻译模式：中文→英文发过去，对方→中文字幕+语音");
+            }
+
+            // 看门狗：直通与AI解耦，流死了自动重建，AI挂了正常模式不断声
+            _watchdog = new System.Threading.Timer(_ => WatchdogTick(), null, 3000, 3000);
+        }
+
+        void WireLive(LiveSession s, bool isA)
+        {
+            s.Status += st =>
+            {
+                EngineState = "Gemini Live " + (isA ? "A(中→英) " : "B(对方→中) ") + st;
+                var h = StatusChanged; if (h != null) h(StatusText);
+            };
+            s.Error += (stage, msg) =>
+            {
+                EngineState = "引擎错误[" + stage + "] " + Redact.Clean(msg);
+                if (stage == "quota" && !isA)
+                {
+                    // 降级状态机雏形：限流先保A路，B路停并明示
+                    try { _liveB.Stop(); } catch { }
+                    EngineState = "限流降级：保我方中→英，对方路暂停（字幕不可用）";
+                }
+                var h = StatusChanged; if (h != null) h(StatusText);
+            };
+            s.InputTranscript += t =>
+            {
+                if (isA) { _origLine = TrimLine(_origLine + t); }
+                else { _origLine = TrimLine(_origLine + t); }
+                EmitSubtitle();
+            };
+            s.OutputTranscript += t =>
+            {
+                _transLine = TrimLine(_transLine + t);
+                EmitSubtitle();
+            };
+            s.Audio24k += audio =>
+            {
+                float[] a48 = AudioUtil.Resample(audio, 24000, 48000);
+                a48 = AudioUtil.NormalizeLoudness(a48, 0.89); // -1dBFS限幅
+                if (isA)
+                {
+                    // 句首舒适噪声防通话软件降噪吞首字
+                    if ((DateTime.UtcNow - _lastAudioToCableUtc).TotalSeconds > 1.0)
+                    {
+                        var noise = AudioUtil.ComfortNoise(120, 48000);
+                        var merged = new float[noise.Length + a48.Length];
+                        Array.Copy(noise, merged, noise.Length);
+                        Array.Copy(a48, 0, merged, noise.Length, a48.Length);
+                        a48 = merged;
+                    }
+                    _lastAudioToCableUtc = DateTime.UtcNow;
+                    if (_cable != null) _cable.Write(a48);
+                }
+                else
+                {
+                    if (_s.PeerVoiceOn && _ear != null) _ear.Write(a48);
+                }
+            };
+        }
+
+        static string TrimLine(string s)
+        {
+            if (s.Length > 120) s = s.Substring(s.Length - 120);
+            return s;
+        }
+        void EmitSubtitle()
+        {
+            var h = Subtitle; if (h != null) h(_origLine, _transLine);
+        }
+
+        void StartPeerCaptureLocked()
+        {
+            int pid; string label;
+            _peerFellBack = false;
+            if (CallApps.Detect(out pid, out label))
+            {
+                try
+                {
+                    _peer = CaptureStream.ForProcess(pid, false);
+                    _peer.Start();
+                    CaptureMethod = label + " 按进程抓取";
+                    _peerStartedUtc = DateTime.UtcNow;
+                    return;
+                }
+                catch { _peer = null; }
+            }
+            // 降级：排除自身进程树（天然排掉自己播的中文）
+            _peer = CaptureStream.ForProcess(Process.GetCurrentProcess().Id, true);
+            _peer.Start();
+            CaptureMethod = "降级抓取（排除自身）";
+            _peerFellBack = true;
+            _peerStartedUtc = DateTime.UtcNow;
+        }
+
+        void WatchdogTick()
+        {
+            lock (_lock)
+            {
+                if (CurrentMode == Mode.Off) return;
+                try
+                {
+                    // INCLUDE 全零检测：8秒样本全零则降级 EXCLUDE 并明示
+                    if (!_peerFellBack && _peer != null &&
+                        (DateTime.UtcNow - _peerStartedUtc).TotalSeconds > 8 &&
+                        _peer.TotalFrames > 48000 * 4 && _peer.NonZeroRatio < 0.0001)
+                    {
+                        try { _peer.Stop(); _peer.Dispose(); } catch { }
+                        _peer = CaptureStream.ForProcess(Process.GetCurrentProcess().Id, true);
+                        // 重新挂回调：简化为重启当前模式
+                        var m = CurrentMode;
+                        StopAllLocked();
+                        CurrentMode = m;
+                        StartLocked(m);
+                        _peerFellBack = true;
+                        CaptureMethod = "降级抓取（排除自身，原抓法全零）";
+                        SetStatus(StatusText + "｜抓声已降级");
+                        return;
+                    }
+                    if (_mic != null && !_mic.IsRunning)
+                        SetStatus("麦克风流中断，正在恢复…");
+                }
+                catch { }
+            }
+        }
+
+        static double Rms(float[] f)
+        {
+            if (f == null || f.Length == 0) return 0;
+            double s = 0; foreach (var v in f) s += v * v;
+            return Math.Sqrt(s / f.Length);
+        }
+
+        void StopAllLocked()
+        {
+            if (_watchdog != null) { _watchdog.Dispose(); _watchdog = null; }
+            foreach (var d in new IDisposable[] { _mic, _peer, _cable, _ear, _liveA, _liveB })
+            {
+                try { if (d != null) d.Dispose(); } catch { }
+            }
+            _mic = _peer = null; _cable = _ear = null; _liveA = _liveB = null;
+            MicLevel = PeerLevel = 0;
+        }
+
+        public void ApplyVolumes()
+        {
+            if (_cable != null) _cable.Gain = _s.MyVoiceOn ? _s.MyVoiceVol / 100.0 : 0;
+            if (_ear != null) _ear.Gain = _s.PeerVoiceOn ? _s.PeerVoiceVol / 100.0 : 0;
+        }
+
+        public void Dispose() { lock (_lock) StopAllLocked(); }
+    }
+
+    // ---------------- 自检（读回验证，不假报） ----------------
+    static class SelfTest
+    {
+        public static string Run(AppSettings s, Controller ctl)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("通话同传 自检 " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            sb.AppendLine("系统: " + Environment.OSVersion.VersionString +
+                " Build " + Environment.OSVersion.Version.Build +
+                (Environment.OSVersion.Version.Build >= 20348
+                    ? "（支持按进程抓声）" : "（警告：版本低，按进程抓声不可用）"));
+            var cableIn = AudioDevices.FindCableInput();
+            var cableOut = AudioDevices.FindCableOutput();
+            sb.AppendLine("虚拟麦 CABLE Input: " + (cableIn != null ? "在位" : "缺失！请安装 VB-CABLE 官方原包"));
+            sb.AppendLine("虚拟线 CABLE Output: " + (cableOut != null ? "在位" : "缺失"));
+            sb.AppendLine("播放端点: " + Names(AudioDevices.ListEndpoints(true)));
+            sb.AppendLine("录音端点: " + Names(AudioDevices.ListEndpoints(false)));
+            var defR = AudioDevices.DefaultEndpoint(true);
+            var defC = AudioDevices.DefaultEndpoint(false);
+            sb.AppendLine("系统默认播放: " + (defR != null ? defR.Name : "未知") +
+                "（本软件不修改系统默认设备）");
+            sb.AppendLine("系统默认录音: " + (defC != null ? defC.Name : "未知"));
+            int pid; string label;
+            sb.AppendLine("通话软件: " + (CallApps.Detect(out pid, out label)
+                ? label + " 运行中(pid " + pid + ")" : "未检测到 Teams/WhatsApp/Telegram/Chrome/Edge"));
+            sb.AppendLine("引擎档位: " + s.EngineTier +
+                (s.EngineTier == "GeminiLive" ? "" : "（占位，尚未实现）"));
+            sb.AppendLine("谷歌 API Key: " + (SettingsStore.HasApiKey(s)
+                ? "已保存（加密）" : "未填（翻译模式不可用，正常模式可用）"));
+            if (ctl != null)
+            {
+                sb.AppendLine("当前模式: " + ctl.CurrentMode);
+                sb.AppendLine("状态: " + ctl.StatusText);
+                sb.AppendLine("抓声方式: " + ctl.CaptureMethod);
+                sb.AppendLine("引擎状态: " + ctl.EngineState);
+            }
+            sb.AppendLine("提示: Teams 噪声抑制建议调低/关；通话时关其他出声标签页防混音；戴耳机防回音。");
+            return sb.ToString();
+        }
+        static string Names(List<EndpointInfo> list)
+        {
+            if (list.Count == 0) return "无";
+            var names = new List<string>();
+            foreach (var e in list) names.Add(e.Name);
+            return string.Join(" / ", names.ToArray());
+        }
+        public static int RunConsole()
+        {
+            var s = SettingsStore.Load();
+            Console.WriteLine(Redact.Clean(Run(s, null)));
+            return AudioDevices.FindCableInput() != null ? 0 : 2;
+        }
+    }
+
+    // ---------------- 合成信号验收（命令行，不进日常界面） ----------------
+    static class Acceptance
+    {
+        // 正常模式直通：合成脉冲 -> RenderStream(CABLE Input) -> CaptureStream(CABLE Output)
+        // 测端到端延迟；同时验证 Controller 正常模式可启动（无麦时如实报错）。
+        public static int TestNormal()
+        {
+            var cableIn = AudioDevices.FindCableInput();
+            var cableOut = AudioDevices.FindCableOutput();
+            if (cableIn == null || cableOut == null)
+            {
+                Console.WriteLine("TEST-NORMAL FAIL: CABLE 端点缺失");
+                return 2;
+            }
+            var render = RenderStream.ForEndpoint(cableIn.Id);
+            var capture = CaptureStream.ForEndpoint(cableOut.Id);
+            var sw = Stopwatch.StartNew();
+            double firstLoudMs = -1; double peak = 0; long frames = 0;
+            capture.Frames += f =>
+            {
+                frames += f.Length;
+                foreach (var v in f)
+                {
+                    if (Math.Abs(v) > peak) peak = Math.Abs(v);
+                    if (firstLoudMs < 0 && Math.Abs(v) > 0.05)
+                        firstLoudMs = sw.Elapsed.TotalMilliseconds;
+                }
+            };
+            render.Start(); capture.Start();
+            // 排空 VB-CABLE 内部旧音频回放（原型已知现象），再开始计时
+            render.Write(new float[48000 * 2]);
+            Thread.Sleep(2500);
+            firstLoudMs = -1; peak = 0; frames = 0;
+            sw.Restart();
+            // 1 秒静音后 440Hz/0.3 突发 0.5 秒
+            var silence = new float[48000];
+            render.Write(silence);
+            var burst = new float[24000];
+            for (int i = 0; i < burst.Length; i++)
+                burst[i] = (float)(0.3 * Math.Sin(2 * Math.PI * 440 * i / 48000.0));
+            double burstStartMs = 1000.0;
+            render.Write(burst);
+            Thread.Sleep(2500);
+            render.Dispose(); capture.Dispose();
+            double latency = firstLoudMs < 0 ? -1 : firstLoudMs - burstStartMs;
+            Console.WriteLine("TEST-NORMAL frames=" + frames + " peak=" + peak.ToString("F4") +
+                " firstLoudMs=" + firstLoudMs.ToString("F1") +
+                " latencyMs=" + latency.ToString("F1"));
+            bool ok = peak > 0.1 && latency >= 0 && latency < 500;
+            Console.WriteLine(ok ? "TEST-NORMAL PASS" : "TEST-NORMAL FAIL");
+            return ok ? 0 : 1;
+        }
+
+        // 翻译验收：--test-translate <zh.wav> <en.wav> --key-stdin
+        // Key 经 stdin 第一行传入（不进命令行/日志/文件）；wav 为 PCM16 单声道任意采样率。
+        // A路: zh.wav -> Live(en) -> 字幕事件 + 英文音频渲染到 CABLE 并从 CABLE Output 验收到
+        // B路: en.wav -> Live(zh) -> 字幕事件 + 中文音频统计
+        public static int TestTranslate(string[] args)
+        {
+            if (args.Length < 3)
+            {
+                Console.WriteLine("usage: --test-translate <zh.wav> <en.wav> --key-stdin");
+                return 2;
+            }
+            // 验收看门狗：超时强制退出并报断点，绝不无限挂起
+            var watchdog = new Thread(() =>
+            {
+                Thread.Sleep(150000);
+                Console.WriteLine("TEST-TRANSLATE TIMEOUT watchdog");
+                Console.Out.Flush();
+                Environment.Exit(3);
+            }) { IsBackground = true };
+            watchdog.Start();
+            Console.WriteLine("stage: reading key"); Console.Out.Flush();
+            string key = null;
+            foreach (var a in args)
+                if (a == "--key-stdin")
+                {
+                    // 标准输入流逐字节读第一行（StreamReader 缓冲在管道下会挂起）
+                    var stdin = Console.OpenStandardInput();
+                    var bytes = new List<byte>();
+                    int b;
+                    while ((b = stdin.ReadByte()) >= 0 && b != '\n')
+                        if (b != '\r') bytes.Add((byte)b);
+                    key = Encoding.UTF8.GetString(bytes.ToArray()).Trim();
+                }
+            Console.WriteLine("stage: key " + (string.IsNullOrWhiteSpace(key) ? "missing" : "received")); Console.Out.Flush();
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                // 退回设置里已保存的 Key
+                key = SettingsStore.GetApiKey(SettingsStore.Load());
+            }
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                Console.WriteLine("TEST-TRANSLATE FAIL: 无可用 Key（断在引擎鉴权段）");
+                return 2;
+            }
+            key = key.Trim();
+            float[] zh = ReadWavMono48k(args[1]);
+            float[] en = ReadWavMono48k(args[2]);
+            if (zh == null || en == null)
+            {
+                Console.WriteLine("TEST-TRANSLATE FAIL: wav 读取失败");
+                return 2;
+            }
+            bool okA = RunLivePath("A zh->en", key, "en", zh, true);
+            bool okB = RunLivePath("B en->zh", key, "zh", en, false);
+            Console.WriteLine(okA && okB ? "TEST-TRANSLATE PASS" : "TEST-TRANSLATE FAIL");
+            return okA && okB ? 0 : 1;
+        }
+
+        static bool RunLivePath(string label, string key, string target, float[] input48k, bool renderToCable)
+        {
+            var live = new LiveSession(key, target);
+            var inTx = new StringBuilder(); var outTx = new StringBuilder();
+            long audioSamples = 0; double audioPeak = 0;
+            string error = null;
+            var sw = Stopwatch.StartNew();
+            double firstAudioMs = -1, firstTxMs = -1;
+            RenderStream cable = null; CaptureStream cableCap = null;
+            double cablePeak = 0;
+            if (renderToCable)
+            {
+                var ci = AudioDevices.FindCableInput();
+                var co = AudioDevices.FindCableOutput();
+                if (ci != null) { cable = RenderStream.ForEndpoint(ci.Id); cable.Start(); }
+                if (co != null)
+                {
+                    cableCap = CaptureStream.ForEndpoint(co.Id);
+                    cableCap.Frames += f =>
+                    {
+                        foreach (var v in f)
+                            if (Math.Abs(v) > cablePeak) cablePeak = Math.Abs(v);
+                    };
+                    cableCap.Start();
+                }
+            }
+            live.InputTranscript += t =>
+            {
+                if (firstTxMs < 0) firstTxMs = sw.Elapsed.TotalMilliseconds;
+                lock (inTx) inTx.Append(t);
+            };
+            live.OutputTranscript += t => { lock (outTx) outTx.Append(t); };
+            live.Audio24k += a =>
+            {
+                if (firstAudioMs < 0) firstAudioMs = sw.Elapsed.TotalMilliseconds;
+                audioSamples += a.Length;
+                foreach (var v in a) if (Math.Abs(v) > audioPeak) audioPeak = Math.Abs(v);
+                if (cable != null)
+                    cable.Write(AudioUtil.NormalizeLoudness(
+                        AudioUtil.Resample(a, 24000, 48000), 0.89));
+            };
+            live.Error += (stage, msg) => { error = stage + ": " + Redact.Clean(msg); Console.WriteLine(label + " error " + error); Console.Out.Flush(); };
+            live.Status += st => { Console.WriteLine(label + " status " + st); Console.Out.Flush(); };
+            Console.WriteLine(label + " stage: live start"); Console.Out.Flush();
+            live.Start();
+            // 等就绪（最多40秒，含重连）
+            for (int i = 0; i < 400 && !live.IsReady && error == null; i++) Thread.Sleep(100);
+            if (!live.IsReady)
+            {
+                Console.WriteLine(label + " FAIL: Live 未就绪 error=" + error);
+                live.Dispose();
+                if (cable != null) cable.Dispose();
+                if (cableCap != null) cableCap.Dispose();
+                return false;
+            }
+            Console.WriteLine(label + " stage: ready, feeding audio"); Console.Out.Flush();
+            sw.Restart();
+            // 实时节奏喂入（100ms 包）
+            for (int off = 0; off < input48k.Length; off += 4800)
+            {
+                int n = Math.Min(4800, input48k.Length - off);
+                var chunk = new float[n];
+                Array.Copy(input48k, off, chunk, 0, n);
+                live.SendAudio48k(chunk);
+                Thread.Sleep(100);
+            }
+            double speechEndMs = sw.Elapsed.TotalMilliseconds;
+            // 等译音收尾（最多15秒，静音流由会话内部保活）
+            for (int i = 0; i < 150; i++)
+            {
+                Thread.Sleep(100);
+                if (audioSamples > 24000 && sw.Elapsed.TotalMilliseconds - speechEndMs > 4000)
+                    break;
+            }
+            Thread.Sleep(800); // 让虚拟线尾音被采到
+            Console.WriteLine(label + " firstTxMs=" + firstTxMs.ToString("F0") +
+                " firstAudioMs=" + firstAudioMs.ToString("F0") +
+                " audioSec=" + (audioSamples / 24000.0).ToString("F2") +
+                " audioBytesRaw=" + live.AudioBytesReceived +
+                " audioPeak=" + audioPeak.ToString("F3") +
+                " cablePeak=" + cablePeak.ToString("F3") +
+                " error=" + (error ?? "none"));
+            Console.WriteLine(label + " inputTranscript=" + inTx.ToString());
+            Console.WriteLine(label + " outputTranscript=" + outTx.ToString());
+            live.Dispose();
+            if (cable != null) cable.Dispose();
+            if (cableCap != null) cableCap.Dispose();
+            bool ok = audioSamples > 12000 && audioPeak > 0.02 && outTx.Length > 0;
+            if (renderToCable) ok = ok && cablePeak > 0.02;
+            Console.WriteLine(label + (ok ? " PASS" : " FAIL"));
+            return ok;
+        }
+
+        static float[] ReadWavMono48k(string path)
+        {
+            try
+            {
+                byte[] b = File.ReadAllBytes(path);
+                // 简易 RIFF 解析：找 fmt 与 data
+                int rate = 16000, channels = 1, bits = 16, fmtTag = 1;
+                int dataOff = -1, dataLen = 0;
+                for (int i = 12; i + 8 <= b.Length;)
+                {
+                    string id = Encoding.ASCII.GetString(b, i, 4);
+                    int size = BitConverter.ToInt32(b, i + 4);
+                    if (id == "fmt ")
+                    {
+                        fmtTag = BitConverter.ToInt16(b, i + 8);
+                        channels = BitConverter.ToInt16(b, i + 10);
+                        rate = BitConverter.ToInt32(b, i + 12);
+                        bits = BitConverter.ToInt16(b, i + 22);
+                    }
+                    else if (id == "data") { dataOff = i + 8; dataLen = size; break; }
+                    i += 8 + size + (size % 2);
+                }
+                if (dataOff < 0) return null;
+                int bytesPer = bits / 8;
+                int frames = dataLen / (bytesPer * channels);
+                var mono = new float[frames];
+                for (int f = 0; f < frames; f++)
+                {
+                    double sum = 0;
+                    for (int ch = 0; ch < channels; ch++)
+                    {
+                        int at = dataOff + (f * channels + ch) * bytesPer;
+                        if (fmtTag == 3 && bits == 32) sum += BitConverter.ToSingle(b, at);
+                        else if (bits == 16) sum += BitConverter.ToInt16(b, at) / 32768.0;
+                        else if (bits == 24)
+                        {
+                            int v = b[at] | (b[at + 1] << 8) | (b[at + 2] << 16);
+                            if ((v & 0x800000) != 0) v |= unchecked((int)0xFF000000);
+                            sum += v / 8388608.0;
+                        }
+                    }
+                    mono[f] = (float)(sum / channels);
+                }
+                return AudioUtil.Resample(mono, rate, 48000);
+            }
+            catch { return null; }
+        }
+    }
+}
