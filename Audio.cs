@@ -81,32 +81,53 @@ namespace LiveCallTranslate
             return FindByName(false, "CABLE Output");
         }
 
+        // All endpoints including disabled/unplugged (repair detection).
+        public static List<EndpointInfo> ListAllEndpoints(bool render)
+        {
+            return Wasapi.Enumerate(render, Wasapi.DEVICE_STATE_ALL);
+        }
+
+        // VB-CABLE endpoint in ANY state (active/disabled/...), null when the
+        // driver is not installed at all. Distinguishes "disabled" from "missing".
+        public static EndpointInfo FindCableAny(bool render)
+        {
+            string contains = render ? "CABLE Input" : "CABLE Output";
+            foreach (EndpointInfo info in ListAllEndpoints(render))
+            {
+                if (info.Name != null &&
+                    info.Name.IndexOf(contains, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return info;
+            }
+            return null;
+        }
+
+        // Default endpoint for one exact role (0=console 1=multimedia 2=communications).
+        public static EndpointInfo DefaultEndpointRole(bool render, int role)
+        {
+            IMMDeviceEnumerator en = null;
+            IMMDevice dev = null;
+            try
+            {
+                en = Wasapi.CreateEnumerator();
+                int hr = en.GetDefaultAudioEndpoint(render ? 0 : 1, role, out dev);
+                if (hr == 0 && dev != null)
+                    return Wasapi.ToInfo(dev, render);
+                return null;
+            }
+            catch { return null; }
+            finally { Wasapi.Release(dev); Wasapi.Release(en); }
+        }
+
         // Default endpoint for the console role, falling back to multimedia
         // then communications. Null when there is no default device.
         public static EndpointInfo DefaultEndpoint(bool render)
         {
-            IMMDeviceEnumerator en = null;
-            try
+            foreach (int role in new[] { 0, 1, 2 })
             {
-                en = Wasapi.CreateEnumerator();
-                foreach (int role in new[] { 0, 1, 2 }) // eConsole, eMultimedia, eCommunications
-                {
-                    IMMDevice dev = null;
-                    try
-                    {
-                        int hr = en.GetDefaultAudioEndpoint(render ? 0 : 1, role, out dev);
-                        if (hr == 0 && dev != null)
-                            return Wasapi.ToInfo(dev, render);
-                    }
-                    finally { Wasapi.Release(dev); }
-                }
-                return null;
+                var e = DefaultEndpointRole(render, role);
+                if (e != null) return e;
             }
-            catch
-            {
-                return null;
-            }
-            finally { Wasapi.Release(en); }
+            return null;
         }
 
         static EndpointInfo FindByName(bool render, string contains)
