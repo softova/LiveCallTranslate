@@ -31,11 +31,20 @@ namespace LiveCallTranslate
         {
             get
             {
-                string d = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "LiveCallTranslate");
-                Directory.CreateDirectory(d);
-                return d;
+                try
+                {
+                    string d = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                        "LiveCallTranslate");
+                    Directory.CreateDirectory(d);
+                    return d;
+                }
+                catch
+                {
+                    string d = Path.Combine(Path.GetTempPath(), "LiveCallTranslate");
+                    try { Directory.CreateDirectory(d); } catch { }
+                    return d;
+                }
             }
         }
         static string FilePath { get { return Path.Combine(Dir, "settings.json"); } }
@@ -56,6 +65,10 @@ namespace LiveCallTranslate
         }
 
         public static void Save(AppSettings s)
+        {
+          try { SaveCore(s); } catch { /* 保存失败不崩界面 */ }
+        }
+        static void SaveCore(AppSettings s)
         {
             // 改设置前备份原状态（用户铁律：能恢复才动手）
             try
