@@ -1,4 +1,4 @@
-// 通话同传 LiveCallTranslate v1.0.1 界面层
+// 通话同传 LiveCallTranslate v1.1.0 界面层
 // 设计：深青→蓝渐变 + 橙色点缀，与 Logo 统一；字大按钮大，高缩放不截断。
 using System;
 using System.Diagnostics;
@@ -25,6 +25,15 @@ namespace LiveCallTranslate
         public static readonly Color Border = Color.FromArgb(205, 218, 230);
         public static readonly Color Soft = Color.FromArgb(244, 248, 251);
         public const string FontName = "Microsoft YaHei UI";
+        public static readonly Color GreenBg = Color.FromArgb(236, 248, 243);
+        public static readonly Color GreenBorder = Color.FromArgb(120, 205, 165);
+        public static readonly Color GreenText = Color.FromArgb(18, 95, 62);
+        public static readonly Color YellowBg = Color.FromArgb(255, 248, 224);
+        public static readonly Color YellowBorder = Color.FromArgb(240, 200, 90);
+        public static readonly Color YellowText = Color.FromArgb(133, 95, 0);
+        public static readonly Color RedBg = Color.FromArgb(253, 236, 234);
+        public static readonly Color RedBorder = Color.FromArgb(240, 150, 140);
+        public static readonly Color RedText = Color.FromArgb(165, 35, 25);
 
         public static GraphicsPath Rounded(Rectangle r, int radius)
         {
@@ -85,6 +94,7 @@ namespace LiveCallTranslate
     {
         public string Title = "";
         public string Sub = "";
+        public string StateHint = "点此启动";
         bool _selected;
         public bool Selected
         {
@@ -97,7 +107,7 @@ namespace LiveCallTranslate
             FlatAppearance.BorderSize = 0;
             BackColor = Theme.Bg;
             Cursor = Cursors.Hand;
-            Height = 118;
+            Height = 140;
             Dock = DockStyle.Fill;
             Margin = new Padding(6);
         }
@@ -111,31 +121,42 @@ namespace LiveCallTranslate
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Parent != null ? Parent.BackColor : Theme.Bg);
-            var r = new Rectangle(1, 1, Width - 3, Height - 3);
+            var r = new Rectangle(2, 2, Width - 5, Height - 5);
             using (var path = Theme.Rounded(r, 18))
             {
                 if (_selected)
                 {
                     using (var b = new LinearGradientBrush(r, Theme.Teal, Theme.Blue, 45f))
                         g.FillPath(b, path);
+                    using (var pen = new Pen(Theme.Orange, 4)) g.DrawPath(pen, path);
                 }
                 else
                 {
-                    using (var b = new SolidBrush(Theme.Soft)) g.FillPath(b, path);
+                    using (var b = new SolidBrush(Color.FromArgb(233, 238, 244))) g.FillPath(b, path);
                     using (var pen = new Pen(Theme.Border, 2)) g.DrawPath(pen, path);
                 }
             }
-            Color tc = _selected ? Color.White : Theme.Ink;
-            Color sc = _selected ? Color.FromArgb(215, 240, 245) : Theme.Muted;
+            Color tc = _selected ? Color.White : Color.FromArgb(90, 105, 120);
+            Color sc = _selected ? Color.FromArgb(225, 245, 250) : Color.FromArgb(130, 145, 160);
             using (var f = new Font(Theme.FontName, 17f, FontStyle.Bold))
             using (var b = new SolidBrush(tc))
-                g.DrawString(Title, f, b, 24, 18);
+                g.DrawString(Title, f, b, 24, 16);
             using (var f = new Font(Theme.FontName, 10.5f))
             using (var b = new SolidBrush(sc))
-                g.DrawString(Sub, f, b, 24, 58);
-            if (_selected)
-                using (var b = new SolidBrush(Theme.Orange))
-                    g.FillEllipse(b, Width - 44, 20, 24, 24);
+                g.DrawString(Sub, f, b, 24, 56);
+            // 状态徽标：选中=橙色「✓ 当前模式 · 运行中」，未选=灰色提示，肉眼一眼可辨
+            string badge = _selected ? "✓ 当前模式 · 运行中" : StateHint;
+            using (var f = new Font(Theme.FontName, 10f, FontStyle.Bold))
+            {
+                var sz = g.MeasureString(badge, f);
+                int bw = (int)sz.Width + 24, bh = 28;
+                var br = new Rectangle(24, Height - bh - 12, bw, bh);
+                using (var path = Theme.Rounded(br, 14))
+                using (var b = new SolidBrush(_selected ? Theme.Orange : Color.FromArgb(215, 224, 233)))
+                    g.FillPath(b, path);
+                using (var b = new SolidBrush(_selected ? Color.White : Color.FromArgb(95, 110, 125)))
+                    g.DrawString(badge, f, b, br.X + 12, br.Y + 4);
+            }
         }
     }
 
@@ -259,6 +280,17 @@ namespace LiveCallTranslate
         Controller _ctl;
         ModeCard _btnNormal, _btnTranslate;
         Label _status, _engine;
+        RoundedPanel _statusCard;
+        Button _btnRepair;
+        HealthReport _health;
+        RepairForm _repairForm;
+        bool _startupChecked;
+
+        // 验收访问器（--ui-test 真实点击后断言状态）
+        internal Controller CtlForTest { get { return _ctl; } }
+        internal string StatusForTest { get { return _status.Text; } }
+        internal bool RepairVisibleForTest { get { return _btnRepair.Visible; } }
+        internal bool SubtitleOpenForTest { get { return _subtitle != null && !_subtitle.IsDisposed; } }
         LevelBar _micBar, _peerBar;
         ToggleSwitch _chkMy, _chkWeb, _chkPeer;
         TrackBar _volMy, _volWeb, _volPeer;
@@ -274,7 +306,7 @@ namespace LiveCallTranslate
             Font = new Font(Theme.FontName, 11f);
             BackColor = Theme.Bg;
             MinimumSize = new Size(560, 640);
-            Size = new Size(620, 740);
+            Size = new Size(640, 880);
             StartPosition = FormStartPosition.CenterScreen;
             AutoScroll = true;
 
@@ -334,8 +366,8 @@ namespace LiveCallTranslate
             var modes = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoSize = true, BackColor = Theme.Bg };
             modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            _btnNormal = new ModeCard { Title = "正常模式", Sub = "原声直通\r\n我说话对方听见" };
-            _btnTranslate = new ModeCard { Title = "翻译模式", Sub = "中文 → 英文发过去\r\n对方 → 中文字幕+语音" };
+            _btnNormal = new ModeCard { Name = "btnNormal", Title = "正常模式", Sub = "原声直通\r\n我说话对方听见" };
+            _btnTranslate = new ModeCard { Name = "btnTranslate", Title = "翻译模式", Sub = "中文 → 英文发过去\r\n对方 → 中文字幕+语音" };
             _btnNormal.Click += (o, e) => SwitchMode(Mode.Normal);
             _btnTranslate.Click += (o, e) => SwitchMode(Mode.Translate);
             modes.Controls.Add(_btnNormal, 0, 0);
@@ -345,10 +377,11 @@ namespace LiveCallTranslate
             var statusCard = new RoundedPanel
             {
                 Dock = DockStyle.Fill, AutoSize = true,
-                FillColor = Color.FromArgb(236, 248, 243),
-                BorderColor = Color.FromArgb(170, 220, 195),
+                FillColor = Theme.YellowBg,
+                BorderColor = Theme.YellowBorder,
                 Margin = new Padding(6, 12, 6, 6), Padding = new Padding(16, 12, 16, 12)
             };
+            _statusCard = statusCard;
             var statusFlow = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill, AutoSize = true,
@@ -356,8 +389,8 @@ namespace LiveCallTranslate
             };
             _status = new Label
             {
-                Text = "未启动：点上面任一模式开始", AutoSize = true,
-                ForeColor = Color.FromArgb(22, 101, 70),
+                Text = "正在自检…", AutoSize = true,
+                ForeColor = Theme.YellowText,
                 Font = new Font(Theme.FontName, 11.5f, FontStyle.Bold),
                 BackColor = Color.Transparent
             };
@@ -367,8 +400,20 @@ namespace LiveCallTranslate
                 Font = new Font(Theme.FontName, 10f), BackColor = Color.Transparent,
                 Margin = new Padding(0, 4, 0, 0)
             };
+            _btnRepair = new Button
+            {
+                Name = "btnRepair",
+                Text = "一键修复（自动检查并修复）", Height = 50, Width = 340,
+                Font = new Font(Theme.FontName, 12.5f, FontStyle.Bold),
+                FlatStyle = FlatStyle.Flat, BackColor = Theme.Orange,
+                ForeColor = Color.White, Cursor = Cursors.Hand,
+                Margin = new Padding(0, 10, 0, 2), Visible = false
+            };
+            _btnRepair.FlatAppearance.BorderSize = 0;
+            _btnRepair.Click += (o, e) => OpenRepair();
             statusFlow.Controls.Add(_status);
             statusFlow.Controls.Add(_engine);
+            statusFlow.Controls.Add(_btnRepair);
             statusCard.Controls.Add(statusFlow);
             body.Controls.Add(statusCard, 0, 1);
 
@@ -384,6 +429,8 @@ namespace LiveCallTranslate
             _chkMy = AddControlRow(ctrls, 0, "我的声音", _s.MyVoiceOn, _s.MyVoiceVol, out _volMy);
             _chkWeb = AddControlRow(ctrls, 1, "网页声音给对方", _s.WebVoiceOn, _s.WebVoiceVol, out _volWeb);
             _chkPeer = AddControlRow(ctrls, 2, "对方声音（中文）", _s.PeerVoiceOn, _s.PeerVoiceVol, out _volPeer);
+            _chkMy.Name = "chkMy"; _chkWeb.Name = "chkWeb"; _chkPeer.Name = "chkPeer";
+            _volMy.Name = "volMy"; _volWeb.Name = "volWeb"; _volPeer.Name = "volPeer";
             _chkMy.CheckedChanged += (o, e) => { _s.MyVoiceOn = _chkMy.Checked; SaveAndApply(); };
             _chkWeb.CheckedChanged += (o, e) => { _s.WebVoiceOn = _chkWeb.Checked; SaveAndApply(); };
             _chkPeer.CheckedChanged += (o, e) => { _s.PeerVoiceOn = _chkPeer.Checked; SaveAndApply(); };
@@ -405,33 +452,32 @@ namespace LiveCallTranslate
             ctrlCard.Controls.Add(ctrlFlow);
             body.Controls.Add(ctrlCard, 0, 2);
 
-            var btns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, AutoSize = true, BackColor = Theme.Bg };
-            for (int i = 0; i < 3; i++) btns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.3f));
-            var bSelf = BigButton("声音异常？一键自检");
+            var btns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, AutoSize = true, BackColor = Theme.Bg };
+            for (int i = 0; i < 4; i++) btns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+            var bFix = BigButton("一键修复");
+            bFix.Name = "btnFix";
+            bFix.BackColor = Theme.Teal; bFix.ForeColor = Color.White;
+            bFix.Font = new Font(Theme.FontName, 11.5f, FontStyle.Bold);
+            bFix.FlatAppearance.BorderSize = 0;
+            bFix.Click += (o, e) => OpenRepair();
+            var bSelf = BigButton("一键自检");
+            bSelf.Name = "btnSelfTest";
             var bSub = BigButton("字幕窗");
+            bSub.Name = "btnSubtitle";
             var bSet = BigButton("设置");
+            bSet.Name = "btnSettings";
             bSelf.Click += (o, e) =>
             {
               try
               {
-                string report = SelfTest.Run(_s, _ctl);
-                MessageBox.Show(report, "自检结果", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                var f = new SelfTestForm(SelfTest.Run(_s, _ctl));
+                try { f.Show(this); } catch { f.Show(); }
               }
               catch (Exception ex) { CrashLog.Show("自检", ex); }
             };
             bSub.Click += (o, e) => ToggleSubtitle();
-            bSet.Click += (o, e) =>
-            {
-                using (var f = new SettingsForm(_s))
-                {
-                    if (f.ShowDialog(this) == DialogResult.OK)
-                    {
-                        SettingsStore.Save(_s);
-                        if (_ctl.CurrentMode != Mode.Off) SwitchMode(_ctl.CurrentMode);
-                    }
-                }
-            };
-            btns.Controls.Add(bSelf, 0, 0); btns.Controls.Add(bSub, 1, 0); btns.Controls.Add(bSet, 2, 0);
+            bSet.Click += (o, e) => OpenSettings();
+            btns.Controls.Add(bFix, 0, 0); btns.Controls.Add(bSelf, 1, 0); btns.Controls.Add(bSub, 2, 0); btns.Controls.Add(bSet, 3, 0);
             body.Controls.Add(btns, 0, 3);
 
             var foot = new Label
@@ -466,6 +512,14 @@ namespace LiveCallTranslate
                 catch (Exception ex) { CrashLog.Write("界面定时器", ex); }
             };
             _uiTimer.Start();
+
+            Shown += (o, e) =>
+            {
+                if (_startupChecked) return;
+                _startupChecked = true;
+                try { RunStartupHealth(); }
+                catch (Exception ex) { CrashLog.Write("启动自检", ex); }
+            };
 
             FormClosing += (o, e) =>
             {
@@ -527,27 +581,158 @@ namespace LiveCallTranslate
           try { SwitchModeCore(m); }
           catch (Exception ex) { CrashLog.Show("切换模式", ex); }
         }
-        void SwitchModeCore(Mode m)
+        void SwitchModeCore(Mode clicked)
         {
-            if (_ctl.CurrentMode == m) m = Mode.Off;
-            _ctl.SetMode(m);
+            Mode target = ModeLogic.Next(_ctl.CurrentMode, clicked);
+            bool ok = _ctl.SetMode(target);
+            SyncModeCards();
+            RefreshStatus();
+            if (!ok)
+            {
+                // 切换失败绝不无反应：红状态 + 弹窗说清原因 + 修复入口
+                ShowFailurePrompt(clicked);
+            }
+            else if (_ctl.CurrentMode == Mode.Translate &&
+                     (_subtitle == null || _subtitle.IsDisposed))
+            {
+                ToggleSubtitle();
+            }
+        }
+        void SyncModeCards()
+        {
             _btnNormal.Selected = _ctl.CurrentMode == Mode.Normal;
             _btnTranslate.Selected = _ctl.CurrentMode == Mode.Translate;
-            if (_ctl.CurrentMode == Mode.Translate && (_subtitle == null || _subtitle.IsDisposed))
-                ToggleSubtitle();
+            string hint = _ctl.CurrentMode == Mode.Off ? "点此启动" : "点此切换";
+            _btnNormal.StateHint = hint;
+            _btnTranslate.StateHint = hint;
+            _btnNormal.Invalidate();
+            _btnTranslate.Invalidate();
+        }
+        void RunStartupHealth()
+        {
+            _health = HealthCheck.Run(_s);
+            if (_ctl.CurrentMode == Mode.Off && _ctl.LastFailure == FailureKind.None)
+            {
+                if (_health.Overall == HealthLevel.Fail)
+                    _ctl.StatusText = "⚠ " + _health.Summary;
+                else
+                    _ctl.StatusText = ModeLogic.CurrentLine(Mode.Off, false, null) +
+                        "｜自检：" + _health.Summary;
+            }
+            SyncModeCards();
             RefreshStatus();
         }
         void RefreshStatus()
         {
             _status.Text = _ctl.StatusText;
             _engine.Text = "引擎：" + _ctl.EngineState + "　抓声：" + _ctl.CaptureMethod;
+            // 状态卡语义色：运行中绿 / 失败红 / 待修复黄 / 未启动且就绪绿
+            Color bg, border, text;
+            bool failed = _ctl.LastFailure != FailureKind.None;
+            bool needsFix = failed || (_health != null && _health.NeedsRepair &&
+                                       _ctl.CurrentMode == Mode.Off);
+            if (failed)
+            { bg = Theme.RedBg; border = Theme.RedBorder; text = Theme.RedText; }
+            else if (_ctl.CurrentMode != Mode.Off)
+            { bg = Theme.GreenBg; border = Theme.GreenBorder; text = Theme.GreenText; }
+            else if (_health != null && _health.Overall == HealthLevel.Fail)
+            { bg = Theme.YellowBg; border = Theme.YellowBorder; text = Theme.YellowText; }
+            else if (_health != null && _health.Overall == HealthLevel.Warn)
+            { bg = Theme.YellowBg; border = Theme.YellowBorder; text = Theme.YellowText; }
+            else
+            { bg = Theme.GreenBg; border = Theme.GreenBorder; text = Theme.GreenText; }
+            _statusCard.FillColor = bg;
+            _statusCard.BorderColor = border;
+            _status.ForeColor = text;
+            _statusCard.Invalidate();
+            _btnRepair.Visible = needsFix;
         }
+        void OpenSettings()
+        {
+            var f = new SettingsForm(_s);
+            Action apply = () =>
+            {
+                SettingsStore.Save(_s);
+                _health = HealthCheck.Run(_s);
+                if (_ctl.CurrentMode != Mode.Off)
+                {
+                    var m = _ctl.CurrentMode;
+                    _ctl.SetMode(Mode.Off);
+                    _ctl.SetMode(m);
+                }
+                else if (_ctl.LastFailure == FailureKind.None)
+                    RunStartupHealth();
+                SyncModeCards();
+                RefreshStatus();
+            };
+            try
+            {
+                if (f.ShowDialog(this) == DialogResult.OK) apply();
+                f.Dispose();
+            }
+            catch (InvalidOperationException)
+            {
+                // 非交互会话（远程验收）下模态窗不可用，降级非模态
+                f.FormClosed += (o, e) =>
+                {
+                    if (f.DialogResult == DialogResult.OK) apply();
+                    f.Dispose();
+                };
+                f.Show();
+            }
+        }
+        void ShowFailurePrompt(Mode clicked)
+        {
+            var dlg = new FailurePromptForm(
+                ModeLogic.ModeName(clicked) + "启动失败",
+                _ctl.LastFailureReason,
+                _ctl.LastFailure == FailureKind.KeyMissing);
+            Action<DialogResult> act = r =>
+            {
+                if (r == DialogResult.Yes) OpenRepair();
+                else if (r == DialogResult.Retry) OpenSettings();
+            };
+            try
+            {
+                var r = dlg.ShowDialog(this);
+                dlg.Dispose();
+                act(r);
+            }
+            catch (InvalidOperationException)
+            {
+                dlg.FormClosed += (o, e) => { var r = dlg.DialogResult; dlg.Dispose(); act(r); };
+                dlg.Show();
+            }
+        }
+        void OpenRepair()
+        {
+            if (_repairForm != null && !_repairForm.IsDisposed)
+            {
+                _repairForm.Activate();
+                return;
+            }
+            _repairForm = new RepairForm(_s, () =>
+            {
+                // 修复完成回主界面刷新（UI 线程）
+                _health = HealthCheck.Run(_s);
+                if (_ctl.CurrentMode == Mode.Off)
+                {
+                    _ctl.LastFailure = FailureKind.None;
+                    RunStartupHealth();
+                }
+                SyncModeCards();
+                RefreshStatus();
+            });
+            try { _repairForm.Show(this); } catch { _repairForm.Show(); }
+            _repairForm.StartRepair();
+        }
+        internal RepairForm RepairFormForTest { get { return _repairForm; } }
         void ToggleSubtitle()
         {
             if (_subtitle == null || _subtitle.IsDisposed)
             {
                 _subtitle = new SubtitleForm();
-                _subtitle.Show(this);
+                try { _subtitle.Show(this); } catch { _subtitle.Show(); }
             }
             else { _subtitle.Close(); _subtitle = null; }
         }
@@ -636,7 +821,7 @@ namespace LiveCallTranslate
             Icon = Theme.LoadIcon();
             Font = new Font(Theme.FontName, 11f);
             BackColor = Theme.Bg;
-            Size = new Size(600, 620);
+            Size = new Size(620, 780);
             MinimumSize = new Size(520, 500);
             StartPosition = FormStartPosition.CenterParent;
             AutoScroll = true;
@@ -722,15 +907,22 @@ namespace LiveCallTranslate
             row("翻译引擎", tier);
             hint("GeminiLive = 一把谷歌 Key 全包；Modular / Offline 后续版本实现");
 
-            var keyBox = new TextBox { UseSystemPasswordChar = true };
+            var keyBox = new TextBox { Name = "txtKey", UseSystemPasswordChar = true };
             keyBox.Text = SettingsStore.HasApiKey(s) ? "********" : "";
             row("谷歌 API Key", keyBox);
             hint(SettingsStore.HasApiKey(s)
                 ? "已保存（本机加密）。不改就别动这一格；清空保存 = 删除。"
                 : "填入后本机加密保存，不上传、不进日志。");
 
+            var keyResult = new Label
+            {
+                Name = "lblKeyResult", Text = "", AutoSize = true,
+                ForeColor = Theme.Muted, BackColor = Color.Transparent,
+                Font = new Font(Theme.FontName, 9.5f)
+            };
             var btnTest = new Button
             {
+                Name = "btnTestKey",
                 Text = "测试 Key 连接", Height = 42, FlatStyle = FlatStyle.Flat,
                 BackColor = Theme.Soft, ForeColor = Theme.Ink, Cursor = Cursors.Hand
             };
@@ -739,7 +931,12 @@ namespace LiveCallTranslate
             {
                 string k = keyBox.Text.Trim();
                 if (k == "********") k = SettingsStore.GetApiKey(s);
-                if (string.IsNullOrEmpty(k)) { MessageBox.Show("先填 Key"); return; }
+                if (string.IsNullOrEmpty(k))
+                {
+                    keyResult.Text = "先填 Key 再测试";
+                    keyResult.ForeColor = Theme.RedText;
+                    return;
+                }
                 btnTest.Enabled = false; btnTest.Text = "测试中…";
                 ThreadPool.QueueUserWorkItem(_ =>
                 {
@@ -749,13 +946,16 @@ namespace LiveCallTranslate
                         BeginInvoke((Action)(() =>
                         {
                             btnTest.Enabled = true; btnTest.Text = "测试 Key 连接";
-                            MessageBox.Show(Redact.Clean(result), "Key 测试");
+                            keyResult.Text = Redact.Clean(result);
+                            keyResult.ForeColor = result.IndexOf("成功") >= 0 ||
+                                result.IndexOf("OK") >= 0 ? Theme.GreenText : Theme.RedText;
                         }));
                     }
                     catch { }
                 });
             };
             row("", btnTest);
+            p.Controls.Add(keyResult, 1, r++);
 
             var voice = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
             voice.Items.AddRange(new object[] { "拟人化（云端）", "本地合成（占位）" });
@@ -798,7 +998,7 @@ namespace LiveCallTranslate
                     {
                         File.WriteAllText(dlg.FileName,
                             Redact.Clean(SelfTest.Run(s, null)), Encoding.UTF8);
-                        MessageBox.Show("已导出（不含 Key、对话文本、用户名）");
+                        try { MessageBox.Show("已导出（不含 Key、对话文本、用户名）"); } catch { }
                     }
                 }
             };
@@ -814,13 +1014,14 @@ namespace LiveCallTranslate
             btnUpdate.Click += (o, e) =>
             {
                 try { Process.Start(Program.UpdateUrl); }
-                catch { MessageBox.Show(Program.UpdateUrl); }
+                catch { try { MessageBox.Show(Program.UpdateUrl); } catch { } }
             };
             row("", btnUpdate);
 
             var btns = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, BackColor = Color.Transparent };
             var ok = new Button
             {
+                Name = "btnSaveSettings",
                 Text = "保存", Width = 140, Height = 48, DialogResult = DialogResult.OK,
                 FlatStyle = FlatStyle.Flat, BackColor = Theme.Teal,
                 ForeColor = Color.White, Font = new Font(Theme.FontName, 12f, FontStyle.Bold),
@@ -829,6 +1030,7 @@ namespace LiveCallTranslate
             ok.FlatAppearance.BorderSize = 0;
             var cancel = new Button
             {
+                Name = "btnCancelSettings",
                 Text = "取消", Width = 120, Height = 48, DialogResult = DialogResult.Cancel,
                 FlatStyle = FlatStyle.Flat, BackColor = Theme.Card,
                 ForeColor = Theme.Ink, Cursor = Cursors.Hand
@@ -843,7 +1045,9 @@ namespace LiveCallTranslate
                 s.SaveTranscripts = saveTx.Checked;
                 string k = keyBox.Text.Trim();
                 if (k != "********") SettingsStore.SetApiKey(s, k);
+                Close();
             };
+            cancel.Click += (o, e) => Close();
             btns.Controls.Add(ok); btns.Controls.Add(cancel);
             p.Controls.Add(btns, 1, r);
             AcceptButton = ok; CancelButton = cancel;
@@ -862,4 +1066,274 @@ namespace LiveCallTranslate
                 if (((EndpointItem)cb.Items[i]).Id == id) { cb.SelectedIndex = i; return; }
         }
     }
+
+    // ---------------- 启动失败弹窗（原因 + 修复入口，绝不无反应） ----------------
+    class FailurePromptForm : Form
+    {
+        public FailurePromptForm(string title, string reason, bool keyProblem)
+        {
+            Text = title;
+            Icon = Theme.LoadIcon();
+            Font = new Font(Theme.FontName, 11.5f);
+            BackColor = Theme.RedBg;
+            Size = new Size(560, 300);
+            MinimumSize = new Size(480, 260);
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false; MinimizeBox = false;
+
+            var msg = new Label
+            {
+                Text = "✗ " + reason,
+                Dock = DockStyle.Fill, ForeColor = Theme.RedText,
+                Font = new Font(Theme.FontName, 12.5f, FontStyle.Bold),
+                Padding = new Padding(24, 22, 24, 8)
+            };
+            var hint = new Label
+            {
+                Text = keyProblem
+                    ? "点「去设置填 Key」填入谷歌 API Key 后再点翻译模式。"
+                    : "点「一键修复」，软件会自动检查并修复（下载官方驱动、启用端点、复查），不用你手动找原因。",
+                Dock = DockStyle.Fill, ForeColor = Theme.Ink,
+                Padding = new Padding(24, 0, 24, 8), AutoSize = false, Height = 64
+            };
+            var btns = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom, Height = 76,
+                FlowDirection = FlowDirection.RightToLeft,
+                Padding = new Padding(16, 10, 16, 10), BackColor = Color.Transparent
+            };
+            var bClose = new Button
+            {
+                Name = "btnFailClose", Text = "关闭", Width = 110, Height = 50,
+                DialogResult = DialogResult.Cancel, FlatStyle = FlatStyle.Flat,
+                BackColor = Theme.Card, ForeColor = Theme.Ink, Cursor = Cursors.Hand
+            };
+            bClose.FlatAppearance.BorderColor = Theme.Border;
+            var bFix = new Button
+            {
+                Name = "btnFailRepair",
+                Text = keyProblem ? "去设置填 Key" : "一键修复",
+                Width = 190, Height = 50,
+                DialogResult = keyProblem ? DialogResult.Retry : DialogResult.Yes,
+                FlatStyle = FlatStyle.Flat, BackColor = Theme.Orange,
+                ForeColor = Color.White, Cursor = Cursors.Hand,
+                Font = new Font(Theme.FontName, 12f, FontStyle.Bold)
+            };
+            bFix.FlatAppearance.BorderSize = 0;
+            btns.Controls.Add(bClose);
+            btns.Controls.Add(bFix);
+            Controls.Add(hint);
+            Controls.Add(msg);
+            Controls.Add(btns);
+            AcceptButton = bFix;
+            CancelButton = bClose;
+        }
+    }
+
+    // ---------------- 一键修复进度窗 ----------------
+    class RepairForm : Form
+    {
+        readonly AppSettings _s;
+        readonly Action _onDone;
+        readonly TextBox _log;
+        readonly Label _headline;
+        readonly Button _btnClose;
+        public bool Finished;
+        public RepairResult Result;
+        public string LogText { get { return _log.Text; } }
+
+        public RepairForm(AppSettings s, Action onDone)
+        {
+            _s = s; _onDone = onDone;
+            Text = "一键修复 · 通话同传";
+            Icon = Theme.LoadIcon();
+            Font = new Font(Theme.FontName, 11f);
+            BackColor = Theme.Bg;
+            Size = new Size(640, 560);
+            MinimumSize = new Size(520, 440);
+            StartPosition = FormStartPosition.CenterParent;
+
+            var head = new GradientHeader { Dock = DockStyle.Top, Height = 76 };
+            var ht = new Label
+            {
+                Text = "一键修复", ForeColor = Color.White, AutoSize = true,
+                Font = new Font(Theme.FontName, 19f, FontStyle.Bold),
+                Location = new Point(24, 10), BackColor = Color.Transparent
+            };
+            var hs = new Label
+            {
+                Text = "自动检查 → 自动修复 → 复查结论，每步都看得见",
+                AutoSize = true, ForeColor = Color.FromArgb(205, 230, 245),
+                Font = new Font(Theme.FontName, 10.5f),
+                Location = new Point(27, 47), BackColor = Color.Transparent
+            };
+            head.Controls.Add(ht); head.Controls.Add(hs);
+
+            _headline = new Label
+            {
+                Name = "repairHeadline",
+                Text = "正在修复…", Dock = DockStyle.Top, Height = 44,
+                ForeColor = Theme.YellowText, BackColor = Theme.YellowBg,
+                Font = new Font(Theme.FontName, 12.5f, FontStyle.Bold),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(18, 0, 18, 0)
+            };
+            _log = new TextBox
+            {
+                Name = "repairLog",
+                Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                Font = new Font(Theme.FontName, 10.5f),
+                BackColor = Color.White, ForeColor = Theme.Ink,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            var bottom = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom, Height = 72,
+                FlowDirection = FlowDirection.RightToLeft,
+                Padding = new Padding(14, 10, 14, 10), BackColor = Theme.Bg
+            };
+            _btnClose = new Button
+            {
+                Name = "btnRepairClose", Text = "修复中…", Width = 170, Height = 50,
+                Enabled = false, FlatStyle = FlatStyle.Flat,
+                BackColor = Theme.Teal, ForeColor = Color.White,
+                Font = new Font(Theme.FontName, 12f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            _btnClose.FlatAppearance.BorderSize = 0;
+            _btnClose.Click += (o, e) => Close();
+            bottom.Controls.Add(_btnClose);
+
+            Controls.Add(_log);
+            Controls.Add(_headline);
+            Controls.Add(bottom);
+            Controls.Add(head);
+        }
+
+        void AppendLog(string line)
+        {
+            if (IsDisposed) return;
+            try
+            {
+                BeginInvoke((Action)(() =>
+                {
+                    _log.AppendText(line + "\r\n");
+                }));
+            }
+            catch { }
+        }
+
+        public void StartRepair()
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                RepairResult r = null;
+                string error = null;
+                try
+                {
+                    r = RepairEngine.Run(_s, AppendLog, true);
+                }
+                catch (Exception ex)
+                {
+                    error = Redact.Clean(ex.Message);
+                    AppendLog("✗ 修复中断：" + error);
+                    CrashLog.Write("一键修复", ex);
+                }
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        Result = r;
+                        Finished = true;
+                        if (error != null)
+                        {
+                            _headline.Text = "✗ 修复没完成：" + error;
+                            _headline.ForeColor = Theme.RedText;
+                            _headline.BackColor = Theme.RedBg;
+                        }
+                        else if (r.NeedsReboot)
+                        {
+                            _headline.Text = "⚠ " + r.Headline;
+                            _headline.ForeColor = Theme.YellowText;
+                            _headline.BackColor = Theme.YellowBg;
+                        }
+                        else if (r.Success)
+                        {
+                            _headline.Text = "✓ " + r.Headline;
+                            _headline.ForeColor = Theme.GreenText;
+                            _headline.BackColor = Theme.GreenBg;
+                        }
+                        else
+                        {
+                            _headline.Text = "→ " + r.Headline;
+                            _headline.ForeColor = Theme.YellowText;
+                            _headline.BackColor = Theme.YellowBg;
+                        }
+                        _btnClose.Enabled = true;
+                        _btnClose.Text = r != null && r.NeedsKeyInput ? "关闭（去设置填 Key）" : "关闭";
+                        if (_onDone != null) _onDone();
+                        if (r != null && r.NeedsReboot)
+                        {
+                            DialogResult ans = DialogResult.No;
+                            try { ans = MessageBox.Show(
+                                "驱动已安装，需要重启电脑后虚拟麦才会出现。\r\n" +
+                                "重启后软件会自动续跑自检并恢复默认声音。\r\n\r\n现在重启吗？",
+                                "通话同传 · 需要重启",
+                                MessageBoxButtons.YesNo, MessageBoxIcon.Question); } catch { }
+                            if (ans == DialogResult.Yes)
+                            {
+                                try { Process.Start("shutdown", "/r /t 5"); } catch { }
+                            }
+                        }
+                    }));
+                }
+                catch { }
+            });
+        }
+    }
+
+
+    // ---------------- 自检结果窗（可复制） ----------------
+    class SelfTestForm : Form
+    {
+        public SelfTestForm(string report)
+        {
+            Text = "自检结果 · 通话同传";
+            Icon = Theme.LoadIcon();
+            Font = new Font(Theme.FontName, 11f);
+            BackColor = Theme.Bg;
+            Size = new Size(620, 560);
+            MinimumSize = new Size(480, 400);
+            StartPosition = FormStartPosition.CenterParent;
+            var box = new TextBox
+            {
+                Name = "selfTestReport",
+                Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical, Text = report,
+                Font = new Font(Theme.FontName, 10.5f),
+                BackColor = Color.White, ForeColor = Theme.Ink
+            };
+            var bottom = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom, Height = 72,
+                FlowDirection = FlowDirection.RightToLeft,
+                Padding = new Padding(14, 10, 14, 10), BackColor = Theme.Bg
+            };
+            var close = new Button
+            {
+                Name = "btnSelfTestClose", Text = "关闭", Width = 150, Height = 50,
+                FlatStyle = FlatStyle.Flat, BackColor = Theme.Teal,
+                ForeColor = Color.White, Cursor = Cursors.Hand,
+                Font = new Font(Theme.FontName, 12f, FontStyle.Bold)
+            };
+            close.FlatAppearance.BorderSize = 0;
+            close.Click += (o, e) => Close();
+            bottom.Controls.Add(close);
+            Controls.Add(box);
+            Controls.Add(bottom);
+        }
+    }
+
 }
