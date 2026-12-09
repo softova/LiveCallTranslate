@@ -70,10 +70,10 @@ logo.save(os.path.join(ROOT, "app.ico"), format="ICO", sizes=sizes)
 print("logo done")
 
 # ---------------- UI design sheet ----------------
-W, H = 1800, 1080
+W, H = 1800, 1120
 sheet = Image.new("RGB", (W, H), (232, 238, 245))
 d = ImageDraw.Draw(sheet)
-d.text((60, 42), "通话同传  LiveCallTranslate  v1.0.0", font=font(44, True), fill=(15, 42, 60))
+d.text((60, 42), "通话同传  LiveCallTranslate  v1.1.0", font=font(44, True), fill=(15, 42, 60))
 d.text((60, 102), "界面设计图 · 主界面 / 悬浮字幕窗 / 设置", font=font(26), fill=(90, 110, 130))
 sheet.paste(logo.resize((110, 110), Image.LANCZOS), (W-190, 30), logo.resize((110, 110), Image.LANCZOS))
 
@@ -92,63 +92,72 @@ def grad_rect(x, y, w, h, r, c1, c2):
     sheet.paste(g, (x, y), g)
 
 # --- main window ---
-x, y, w, h = 60, 170, 640, 840
+x, y, w, h = 60, 170, 640, 880
 card(x, y, w, h)
-grad_rect(x, y, w, 150, 22, (7, 89, 105), BLUE)
-d.rectangle([x, y+120, x+w, y+150], fill=BLUE)
-lg = logo.resize((92, 92), Image.LANCZOS)
-sheet.paste(lg, (x+34, y+29), lg)
-d.text((x+150, y+34), "通话同传", font=font(46, True), fill=(255,255,255))
-d.text((x+152, y+94), "LiveCallTranslate · 同声传译通话", font=font(23), fill=(205, 230, 245))
-d.rounded_rectangle([x+w-128, y+52, x+w-34, y+94], 21, fill=(255,255,255))
-d.text((x+w-112, y+60), "v1.0.0", font=font(24, True), fill=BLUE)
-# mode cards
+grad_rect(x, y, w, 140, 22, (7, 89, 105), BLUE)
+d.rectangle([x, y+112, x+w, y+140], fill=BLUE)
+lg = logo.resize((88, 88), Image.LANCZOS)
+sheet.paste(lg, (x+34, y+26), lg)
+d.text((x+146, y+30), "通话同传", font=font(46, True), fill=(255,255,255))
+d.text((x+148, y+90), "LiveCallTranslate · 同声传译通话", font=font(22), fill=(205, 230, 245))
+d.rounded_rectangle([x+w-128, y+48, x+w-34, y+90], 21, fill=(255,255,255))
+d.text((x+w-112, y+56), "v1.1.0", font=font(24, True), fill=BLUE)
+# mode cards (selected: gradient + orange border + badge; unselected: grey)
 for i, (t, sub, on) in enumerate([("正常模式", "原声直通\n我说话对方听见", False),
                                   ("翻译模式", "中文 → 英文发过去\n对方 → 中文字幕+语音", True)]):
     cx = x + 34 + i * 296
+    cy, ch = y + 164, 196
     if on:
-        grad_rect(cx, y+182, 276, 168, 20, TEAL, BLUE)
-        tc, sc = (255,255,255), (215, 240, 245)
+        grad_rect(cx, cy, 276, ch, 20, TEAL, BLUE)
+        d.rounded_rectangle([cx+3, cy+3, cx+273, cy+ch-3], 20, outline=ORANGE, width=6)
+        tc, sc = (255,255,255), (225, 245, 250)
     else:
-        d.rounded_rectangle([cx, y+182, cx+276, y+350], 20, fill=(244, 248, 251), outline=(205, 218, 230), width=3)
-        tc, sc = INK, MUT
-    d.text((cx+28, y+206), t, font=font(36, True), fill=tc)
-    d.multiline_text((cx+28, y+262), sub, font=font(23), fill=sc, spacing=8)
-    if on:
-        d.ellipse([cx+222, y+204, cx+250, y+232], fill=ORANGE)
-# status
-d.rounded_rectangle([x+34, y+374, x+w-34, y+466], 16, fill=(236, 248, 243), outline=(170, 220, 195), width=2)
-d.text((x+58, y+390), "● 已就绪：检测到 Teams 通话，正在抓取对方声音", font=font(24), fill=(22, 101, 70))
-d.text((x+58, y+426), "引擎 Gemini Live · 抓声 按进程 · 延迟约 1.2 秒", font=font(22), fill=MUT)
+        d.rounded_rectangle([cx, cy, cx+276, cy+ch], 20, fill=(233, 238, 244), outline=(205, 218, 230), width=3)
+        tc, sc = (90,105,120), (130,145,160)
+    d.text((cx+28, cy+22), t, font=font(36, True), fill=tc)
+    d.multiline_text((cx+28, cy+78), sub, font=font(22), fill=sc, spacing=8)
+    badge = "✓ 当前模式 · 运行中" if on else "点此切换"
+    bw = int(d.textlength(badge, font=font(21, True))) + 36
+    d.rounded_rectangle([cx+28, cy+ch-54, cx+28+bw, cy+ch-14], 20,
+                        fill=ORANGE if on else (215, 224, 233))
+    d.text((cx+46, cy+ch-46), badge, font=font(21, True),
+           fill=(255,255,255) if on else (95,110,125))
+# status card (yellow = needs repair) + orange repair button inside
+sy = y + 384
+d.rounded_rectangle([x+34, sy, x+w-34, sy+150], 16, fill=(255, 248, 224), outline=(240, 200, 90), width=3)
+d.text((x+58, sy+16), "⚠ 缺虚拟麦 VB-CABLE，点一键修复", font=font(24, True), fill=(133, 95, 0))
+d.text((x+58, sy+54), "引擎：—　抓声：—", font=font(22), fill=MUT)
+d.rounded_rectangle([x+58, sy+90, x+440, sy+140], 13, fill=ORANGE)
+_t = "一键修复（自动检查并修复）"
+d.text((x+58+(382-d.textlength(_t, font=font(23, True)))/2, sy+101), _t, font=font(23, True), fill=(255,255,255))
 # volume rows
 rows = [("我的声音", True, 0.8), ("网页声音给对方", False, 0.5), ("对方声音（中文）", True, 0.75)]
 for i, (label, on, v) in enumerate(rows):
-    ry = y + 496 + i * 68
-    d.text((x+34, ry), label, font=font(26), fill=INK)
-    # toggle
+    ry = y + 562 + i * 56
+    d.text((x+34, ry), label, font=font(25), fill=INK)
     tx = x + 300
     d.rounded_rectangle([tx, ry+2, tx+76, ry+40], 19, fill=TEAL if on else (195, 205, 215))
     kx = tx + 42 if on else tx + 6
     d.ellipse([kx, ry+7, kx+30, ry+37], fill=(255,255,255))
-    # slider
     sx, sw = x + 410, 160
     d.rounded_rectangle([sx, ry+16, sx+sw, ry+26], 5, fill=(220, 228, 237))
     d.rounded_rectangle([sx, ry+16, sx+int(sw*v), ry+26], 5, fill=BLUE)
     d.ellipse([sx+int(sw*v)-13, ry+8, sx+int(sw*v)+13, ry+34], fill=(255,255,255), outline=BLUE, width=3)
 # level bars
 for i, (label, v) in enumerate([("我的电平", 0.55), ("对方电平", 0.35)]):
-    ry = y + 706 + i * 40
-    d.text((x+34, ry-6), label, font=font(23), fill=MUT)
-    d.rounded_rectangle([x+170, ry, x+w-34, ry+18], 9, fill=(226, 233, 240))
-    grad_rect(x+170, ry, int((w-204)*v), 18, 9, TEAL, BLUE)
-# bottom buttons (inside card bottom)
-# (card height covers; draw buttons row overlapping bottom area)
-by = y + h - 86
-for i, t in enumerate(["一键自检", "字幕窗", "设置"]):
-    bx = x + 34 + i * 196
-    d.rounded_rectangle([bx, by, bx+180, by+58], 14, fill=(240, 245, 250), outline=(205, 218, 230), width=2)
-    tw = d.textlength(t, font=font(25))
-    d.text((bx + (180-tw)/2, by+13), t, font=font(25), fill=INK)
+    ry = y + 738 + i * 36
+    d.text((x+34, ry-6), label, font=font(22), fill=MUT)
+    d.rounded_rectangle([x+170, ry, x+w-34, ry+16], 8, fill=(226, 233, 240))
+    grad_rect(x+170, ry, int((w-204)*v), 16, 8, TEAL, BLUE)
+# bottom buttons
+by = y + h - 72
+for i, t in enumerate(["一键修复", "一键自检", "字幕窗", "设置"]):
+    bx = x + 34 + i * 146
+    fill = TEAL if i == 0 else (240, 245, 250)
+    d.rounded_rectangle([bx, by, bx+134, by+54], 14, fill=fill, outline=(205, 218, 230), width=2)
+    tw = d.textlength(t, font=font(24, i == 0))
+    d.text((bx + (134-tw)/2, by+12), t, font=font(24, i == 0),
+           fill=(255,255,255) if i == 0 else INK)
 
 # --- subtitle window ---
 x2, y2, w2 = 760, 170, 980
