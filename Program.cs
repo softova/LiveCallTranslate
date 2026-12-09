@@ -537,6 +537,13 @@ namespace LiveCallTranslate
             watchdog.Start();
             Console.WriteLine("stage: reading key"); Console.Out.Flush();
             string key = null;
+            for (int i = 0; i + 1 < args.Length; i++)
+                if (args[i] == "--key-file")
+                {
+                    // 验收用：读后立即删除，Key 不落日志
+                    try { key = File.ReadAllText(args[i + 1]).Trim(); } catch { }
+                    try { File.Delete(args[i + 1]); } catch { }
+                }
             foreach (var a in args)
                 if (a == "--key-stdin")
                 {
