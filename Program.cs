@@ -1,4 +1,4 @@
-// 通话同传 LiveCallTranslate v1.0.0
+// 通话同传 LiveCallTranslate v1.0.1
 // 同声传译通话软件：Teams / WhatsApp / Telegram（软件版与网页版）。
 // 正常模式：软件内直通（麦→虚拟麦，对方进程抓声→耳机）
 // 翻译模式：Gemini Live 双会话（A 中→英→虚拟麦，B 对方→中文字幕+语音→耳机）
@@ -17,14 +17,14 @@ using System.Reflection;
 [assembly: AssemblyTitle("通话同传 LiveCallTranslate")]
 [assembly: AssemblyProduct("LiveCallTranslate")]
 [assembly: AssemblyDescription("Simultaneous interpretation for Teams/WhatsApp/Telegram calls")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 
 namespace LiveCallTranslate
 {
     static class Program
     {
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.1";
         public const string AppName = "通话同传";
         public const string UpdateUrl = "https://github.com/softova/LiveCallTranslate/releases";
 
@@ -36,14 +36,59 @@ namespace LiveCallTranslate
         [STAThread]
         static int Main(string[] args)
         {
+            // 全局异常兜底：任何未捕获异常都写 crash.log 并弹友好提示，
+            // 绝不再无声闪退（v1.0.0 主电脑闪退无日志可查的教训）。
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (o, e) => CrashLog.Show("界面线程", e.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (o, e) =>
+                CrashLog.Write("未捕获异常", e.ExceptionObject as Exception);
             try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch { } // PerMonitorV2
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            try { Application.EnableVisualStyles(); } catch { }
+            try { Application.SetCompatibleTextRenderingDefault(false); } catch { }
 
             // 控制台子系统编译（命令行验收 stdin/stdout 直通）；界面模式隐藏控制台
             if (args.Length == 0) { try { FreeConsole(); } catch { } }
             if (args.Length > 0 && args[0] == "--selftest")
                 return SelfTest.RunConsole();
+            if (args.Length > 0 && args[0] == "--paint-test")
+            {
+                // 强制完整绘制主界面（含 Logo/渐变/自绘控件），验证真机绘制路径不崩
+                try
+                {
+                    using (var f = new MainForm())
+                    {
+                        f.Show();
+                        Application.DoEvents();
+                        f.Refresh(); f.Update();
+                        Application.DoEvents();
+                        using (var bmp = new Bitmap(Math.Max(1, f.Width), Math.Max(1, f.Height)))
+                        {
+                            f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
+                        }
+                        using (var sf = new SettingsForm(SettingsStore.Load()))
+                        {
+                            sf.Show(); Application.DoEvents(); sf.Refresh(); sf.Update();
+                            using (var bmp2 = new Bitmap(Math.Max(1, sf.Width), Math.Max(1, sf.Height)))
+                                sf.DrawToBitmap(bmp2, new Rectangle(0, 0, sf.Width, sf.Height));
+                            sf.Close();
+                        }
+                        using (var sub = new SubtitleForm())
+                        {
+                            sub.Show(); Application.DoEvents(); sub.Refresh(); sub.Update();
+                            sub.Close();
+                        }
+                        Console.WriteLine("PAINT-TEST PASS title=" + f.Text);
+                        f.Close();
+                    }
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("PAINT-TEST FAIL " + ex.GetType().Name + ": " + ex.Message);
+                    CrashLog.Write("paint-test", ex);
+                    return 1;
+                }
+            }
             if (args.Length > 0 && args[0] == "--test-normal")
                 return Acceptance.TestNormal();
             if (args.Length > 0 && (args[0] == "--test-key-stdin" || args[0] == "--test-session-stdin"))
@@ -68,9 +113,54 @@ namespace LiveCallTranslate
             if (args.Length > 0 && args[0] == "--test-translate")
                 return Acceptance.TestTranslate(args);
 
-            var form = new MainForm();
+            // 分阶段启动：界面构建失败也留日志+提示，不闪退
+            MainForm form;
+            try { form = new MainForm(); }
+            catch (Exception ex)
+            {
+                CrashLog.Show("启动界面", ex);
+                return 1;
+            }
             Application.Run(form);
             return 0;
+        }
+    }
+
+
+    // ---------------- 崩溃日志（脱敏，只记异常类型/堆栈/版本） ----------------
+    static class CrashLog
+    {
+        public static string LogPath
+        {
+            get
+            {
+                try { return Path.Combine(SettingsStore.Dir, "crash.log"); }
+                catch { return Path.Combine(Path.GetTempPath(), "LiveCallTranslate-crash.log"); }
+            }
+        }
+        public static void Write(string stage, Exception ex)
+        {
+            try
+            {
+                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
+                    " v" + Program.Version + " [" + stage + "] " +
+                    (ex != null ? ex.ToString() : "(null)") + "\r\n";
+                File.AppendAllText(LogPath, Redact.Clean(line), Encoding.UTF8);
+            }
+            catch { }
+        }
+        public static void Show(string stage, Exception ex)
+        {
+            Write(stage, ex);
+            try
+            {
+                MessageBox.Show(
+                    "通话同传遇到一个问题（" + stage + "），已记录日志，不会损坏你的设置。\r\n\r\n" +
+                    (ex != null ? ex.Message : "") + "\r\n\r\n日志位置：" + LogPath +
+                    "\r\n把这个日志文件发回来就能定位修复。",
+                    "通话同传", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            catch { }
         }
     }
 
