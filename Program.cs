@@ -1,4 +1,4 @@
-// 通话同传 LiveCallTranslate v1.0.1
+// 通话同传 LiveCallTranslate v1.1.0
 // 同声传译通话软件：Teams / WhatsApp / Telegram（软件版与网页版）。
 // 正常模式：软件内直通（麦→虚拟麦，对方进程抓声→耳机）
 // 翻译模式：Gemini Live 双会话（A 中→英→虚拟麦，B 对方→中文字幕+语音→耳机）
@@ -17,14 +17,14 @@ using System.Reflection;
 [assembly: AssemblyTitle("通话同传 LiveCallTranslate")]
 [assembly: AssemblyProduct("LiveCallTranslate")]
 [assembly: AssemblyDescription("Simultaneous interpretation for Teams/WhatsApp/Telegram calls")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace LiveCallTranslate
 {
     static class Program
     {
-        public const string Version = "1.0.1";
+        public const string Version = "1.1.0";
         public const string AppName = "通话同传";
         public const string UpdateUrl = "https://github.com/softova/LiveCallTranslate/releases";
 
@@ -112,6 +112,69 @@ namespace LiveCallTranslate
             }
             if (args.Length > 0 && args[0] == "--test-translate")
                 return Acceptance.TestTranslate(args);
+            if (args.Length > 0 && args[0] == "--health")
+            {
+                var report = HealthCheck.Run(SettingsStore.Load());
+                Console.WriteLine(Redact.Clean(report.ToText()));
+                return report.Overall == HealthLevel.Fail ? 2 : 0;
+            }
+            if (args.Length > 0 && args[0] == "--test-mode-logic")
+                return ModeLogic.RunSelfTest();
+            if (args.Length > 0 && args[0] == "--test-repair")
+            {
+                // 一键修复全流程（已装机走复查通过路径；缺失才真安装）
+                try
+                {
+                    var r = RepairEngine.Run(SettingsStore.Load(),
+                        t => { Console.WriteLine(Redact.Clean(t)); Console.Out.Flush(); }, true);
+                    Console.WriteLine("TEST-REPAIR headline=" + r.Headline +
+                        " success=" + r.Success + " needsReboot=" + r.NeedsReboot);
+                    bool cableOk = r.FinalReport != null &&
+                        !r.FinalReport.CableMissing && !r.FinalReport.CableDisabled;
+                    Console.WriteLine(cableOk ? "TEST-REPAIR PASS" : "TEST-REPAIR FAIL");
+                    return cableOk ? 0 : 1;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("TEST-REPAIR FAIL " + Redact.Clean(ex.Message));
+                    return 1;
+                }
+            }
+            if (args.Length > 0 && args[0] == "--test-repair-download")
+            {
+                // 只验证官方下载+签名校验，不安装，验完删除
+                string workDir = null;
+                try
+                {
+                    string setup = RepairEngine.DownloadAndVerify(
+                        t => { Console.WriteLine(Redact.Clean(t)); Console.Out.Flush(); },
+                        out workDir);
+                    Console.WriteLine("TEST-REPAIR-DOWNLOAD setup=" + Path.GetFileName(setup));
+                    Console.WriteLine("TEST-REPAIR-DOWNLOAD PASS");
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("TEST-REPAIR-DOWNLOAD FAIL " + Redact.Clean(ex.Message));
+                    return 1;
+                }
+                finally
+                {
+                    try { if (workDir != null) Directory.Delete(workDir, true); } catch { }
+                }
+            }
+            if (args.Length > 0 && args[0] == "--ui-test")
+                return UiClickTest.Run();
+            if (args.Length > 0 && args[0] == "--after-repair")
+            {
+                try { FreeConsole(); } catch { }
+                string text = RepairEngine.AfterRebootCheck(SettingsStore.Load());
+                MessageBox.Show(Redact.Clean(text), "通话同传 · 重启后自检",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                // 续跑完直接打开主界面
+                try { Application.Run(new MainForm()); } catch (Exception ex) { CrashLog.Show("启动界面", ex); return 1; }
+                return 0;
+            }
 
             // 分阶段启动：界面构建失败也留日志+提示，不闪退
             MainForm form;
@@ -166,6 +229,53 @@ namespace LiveCallTranslate
 
     enum Mode { Off, Normal, Translate }
 
+    enum FailureKind { None, CableMissing, CableDisabled, KeyMissing, EngineTier, NoMic, Other }
+
+    // 模式切换纯逻辑（可单测）：点未选模式=切换到它，点当前模式=停止
+    static class ModeLogic
+    {
+        public static Mode Next(Mode current, Mode clicked)
+        {
+            return current == clicked ? Mode.Off : clicked;
+        }
+        public static string ModeName(Mode m)
+        {
+            return m == Mode.Normal ? "正常模式" : (m == Mode.Translate ? "翻译模式" : "未启动");
+        }
+        public static string CurrentLine(Mode current, bool failed, string failReason)
+        {
+            if (failed) return "✗ 启动失败：" + failReason;
+            if (current == Mode.Off) return "当前：未启动（点上面任一模式卡片开始）";
+            return "当前：" + ModeName(current) + " · 运行中（再点一次该卡片停止）";
+        }
+        public static int RunSelfTest()
+        {
+            var cases = new[]
+            {
+                Tuple.Create(Mode.Off, Mode.Normal, Mode.Normal),
+                Tuple.Create(Mode.Off, Mode.Translate, Mode.Translate),
+                Tuple.Create(Mode.Normal, Mode.Normal, Mode.Off),
+                Tuple.Create(Mode.Translate, Mode.Translate, Mode.Off),
+                Tuple.Create(Mode.Normal, Mode.Translate, Mode.Translate),
+                Tuple.Create(Mode.Translate, Mode.Normal, Mode.Normal),
+            };
+            bool ok = true;
+            foreach (var c in cases)
+            {
+                var got = Next(c.Item1, c.Item2);
+                bool pass = got == c.Item3;
+                ok = ok && pass;
+                Console.WriteLine("MODE-LOGIC " + c.Item1 + " click " + c.Item2 +
+                    " -> " + got + " expect " + c.Item3 + (pass ? " PASS" : " FAIL"));
+            }
+            Console.WriteLine("MODE-LOGIC line-off: " + CurrentLine(Mode.Off, false, null));
+            Console.WriteLine("MODE-LOGIC line-run: " + CurrentLine(Mode.Translate, false, null));
+            Console.WriteLine("MODE-LOGIC line-fail: " + CurrentLine(Mode.Off, true, "未找到虚拟麦"));
+            Console.WriteLine(ok ? "TEST-MODE-LOGIC PASS" : "TEST-MODE-LOGIC FAIL");
+            return ok ? 0 : 1;
+        }
+    }
+
     // ---------------- 通话进程识别 ----------------
     static class CallApps
     {
@@ -211,6 +321,8 @@ namespace LiveCallTranslate
     class Controller : IDisposable
     {
         public Mode CurrentMode = Mode.Off;
+        public FailureKind LastFailure = FailureKind.None;
+        public string LastFailureReason = "";
         public string StatusText = "未启动";
         public string CaptureMethod = "—";
         public string EngineState = "—";
@@ -262,27 +374,54 @@ namespace LiveCallTranslate
             return d != null ? d.Id : null;
         }
 
-        public void SetMode(Mode mode)
+        // 返回 true=已进入目标状态；false=启动失败（LastFailure 说明断在哪）
+        public bool SetMode(Mode mode)
         {
             lock (_lock)
             {
                 StopAllLocked();
+                LastFailure = FailureKind.None;
+                LastFailureReason = "";
                 CurrentMode = mode;
-                if (mode == Mode.Off) { SetStatus("已停止"); EngineState = "—"; return; }
-                try { StartLocked(mode); }
+                if (mode == Mode.Off)
+                {
+                    SetStatus(ModeLogic.CurrentLine(Mode.Off, false, null));
+                    EngineState = "—"; CaptureMethod = "—";
+                    return true;
+                }
+                try
+                {
+                    StartLocked(mode);
+                    return true;
+                }
                 catch (Exception ex)
                 {
-                    SetStatus("启动失败：" + Redact.Clean(ex.Message));
+                    StopAllLocked();
+                    LastFailureReason = Redact.Clean(ex.Message);
+                    SetStatus(ModeLogic.CurrentLine(Mode.Off, true, LastFailureReason));
                     CurrentMode = Mode.Off;
+                    return false;
                 }
             }
+        }
+
+        Exception Fail(FailureKind kind, string msg)
+        {
+            LastFailure = kind;
+            return new Exception(msg);
         }
 
         void StartLocked(Mode mode)
         {
             var cable = AudioDevices.FindCableInput();
             if (cable == null)
-                throw new Exception("未找到虚拟麦 CABLE Input，请先安装 VB-CABLE（官方原包）");
+            {
+                if (AudioDevices.FindCableAny(true) != null)
+                    throw Fail(FailureKind.CableDisabled,
+                        "虚拟麦 CABLE Input 存在但被禁用，点「一键修复」自动启用");
+                throw Fail(FailureKind.CableMissing,
+                    "未找到虚拟麦 CABLE Input（VB-CABLE 驱动未安装），点「一键修复」自动从官方下载安装");
+            }
             _cable = RenderStream.ForEndpoint(cable.Id);
             _cable.Gain = _s.MyVoiceOn ? _s.MyVoiceVol / 100.0 : 0;
             _cable.Start();
@@ -299,7 +438,7 @@ namespace LiveCallTranslate
             StartPeerCaptureLocked();
 
             string micId = MicId();
-            if (micId == null) throw new Exception("未找到可用麦克风");
+            if (micId == null) throw Fail(FailureKind.NoMic, "未找到可用麦克风，请插好耳麦后点「一键修复」复查");
             _mic = CaptureStream.ForEndpoint(micId);
 
             if (mode == Mode.Normal)
@@ -317,15 +456,15 @@ namespace LiveCallTranslate
                         if (_s.PeerVoiceOn && _ear != null) _ear.Write(frames);
                     };
                 _mic.Start();
-                SetStatus("正常模式：原声直通中");
+                SetStatus(ModeLogic.CurrentLine(Mode.Normal, false, null) + "｜原声直通中");
             }
             else
             {
                 if (_s.EngineTier != "GeminiLive")
-                    throw new Exception("当前档位「" + _s.EngineTier + "」尚未实现，请在设置里选 Gemini Live");
+                    throw Fail(FailureKind.EngineTier, "当前档位「" + _s.EngineTier + "」尚未实现，点「一键修复」自动切回 Gemini Live");
                 string key = SettingsStore.GetApiKey(_s);
                 if (string.IsNullOrEmpty(key))
-                    throw new Exception("未填谷歌 API Key：请打开设置填入（本机加密保存）");
+                    throw Fail(FailureKind.KeyMissing, "未填谷歌 API Key，请在设置里填入（本机加密保存）");
                 EngineState = "Gemini Live 双会话连接中…";
                 _liveA = new LiveSession(key, "en");
                 _liveB = new LiveSession(key, "zh");
@@ -345,7 +484,7 @@ namespace LiveCallTranslate
                         if (_liveB != null) _liveB.SendAudio48k(frames);
                     };
                 _mic.Start();
-                SetStatus("翻译模式：中文→英文发过去，对方→中文字幕+语音");
+                SetStatus(ModeLogic.CurrentLine(Mode.Translate, false, null) + "｜中文→英文发过去，对方→中文字幕+语音");
             }
 
             // 看门狗：直通与AI解耦，流死了自动重建，AI挂了正常模式不断声
@@ -504,37 +643,18 @@ namespace LiveCallTranslate
         public static string Run(AppSettings s, Controller ctl)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("通话同传 自检 " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
-            sb.AppendLine("系统: " + Environment.OSVersion.VersionString +
-                " Build " + Environment.OSVersion.Version.Build +
-                (Environment.OSVersion.Version.Build >= 20348
-                    ? "（支持按进程抓声）" : "（警告：版本低，按进程抓声不可用）"));
-            var cableIn = AudioDevices.FindCableInput();
-            var cableOut = AudioDevices.FindCableOutput();
-            sb.AppendLine("虚拟麦 CABLE Input: " + (cableIn != null ? "在位" : "缺失！请安装 VB-CABLE 官方原包"));
-            sb.AppendLine("虚拟线 CABLE Output: " + (cableOut != null ? "在位" : "缺失"));
+            sb.Append(HealthCheck.Run(s).ToText());
             sb.AppendLine("播放端点: " + Names(AudioDevices.ListEndpoints(true)));
             sb.AppendLine("录音端点: " + Names(AudioDevices.ListEndpoints(false)));
-            var defR = AudioDevices.DefaultEndpoint(true);
-            var defC = AudioDevices.DefaultEndpoint(false);
-            sb.AppendLine("系统默认播放: " + (defR != null ? defR.Name : "未知") +
-                "（本软件不修改系统默认设备）");
-            sb.AppendLine("系统默认录音: " + (defC != null ? defC.Name : "未知"));
-            int pid; string label;
-            sb.AppendLine("通话软件: " + (CallApps.Detect(out pid, out label)
-                ? label + " 运行中(pid " + pid + ")" : "未检测到 Teams/WhatsApp/Telegram/Chrome/Edge"));
-            sb.AppendLine("引擎档位: " + s.EngineTier +
-                (s.EngineTier == "GeminiLive" ? "" : "（占位，尚未实现）"));
-            sb.AppendLine("谷歌 API Key: " + (SettingsStore.HasApiKey(s)
-                ? "已保存（加密）" : "未填（翻译模式不可用，正常模式可用）"));
             if (ctl != null)
             {
-                sb.AppendLine("当前模式: " + ctl.CurrentMode);
+                sb.AppendLine("当前模式: " + ModeLogic.ModeName(ctl.CurrentMode));
                 sb.AppendLine("状态: " + ctl.StatusText);
                 sb.AppendLine("抓声方式: " + ctl.CaptureMethod);
                 sb.AppendLine("引擎状态: " + ctl.EngineState);
             }
             sb.AppendLine("提示: Teams 噪声抑制建议调低/关；通话时关其他出声标签页防混音；戴耳机防回音。");
+            sb.AppendLine("通话软件里麦克风选 CABLE Output（只选一次）。");
             return sb.ToString();
         }
         static string Names(List<EndpointInfo> list)
