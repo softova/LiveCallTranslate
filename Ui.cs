@@ -1,4 +1,4 @@
-// 通话同传 LiveCallTranslate v1.0.0 界面层
+// 通话同传 LiveCallTranslate v1.0.1 界面层
 // 设计：深青→蓝渐变 + 橙色点缀，与 Logo 统一；字大按钮大，高缩放不截断。
 using System;
 using System.Diagnostics;
@@ -29,6 +29,9 @@ namespace LiveCallTranslate
         public static GraphicsPath Rounded(Rectangle r, int radius)
         {
             var p = new GraphicsPath();
+            if (r.Width <= 0 || r.Height <= 0) return p;
+            radius = Math.Max(0, Math.Min(radius, Math.Min(r.Width, r.Height) / 2));
+            if (radius == 0) { p.AddRectangle(r); return p; }
             int d = radius * 2;
             p.AddArc(r.X, r.Y, d, d, 180, 90);
             p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
@@ -39,8 +42,18 @@ namespace LiveCallTranslate
         }
         public static void FillGradient(Graphics g, Rectangle r, Color c1, Color c2)
         {
-            using (var b = new LinearGradientBrush(r, c1, c2, 45f))
-                g.FillRectangle(b, r);
+            if (r.Width <= 0 || r.Height <= 0) return;
+            try
+            {
+                using (var b = new LinearGradientBrush(r, c1, c2, 45f))
+                    g.FillRectangle(b, r);
+            }
+            catch { try { using (var b = new SolidBrush(c1)) g.FillRectangle(b, r); } catch { } }
+        }
+        public static Font SafeFont(float size, FontStyle style)
+        {
+            try { return new Font(FontName, size, style); }
+            catch { return new Font(FontFamily.GenericSansSerif, size, style); }
         }
         public static Image LoadLogo()
         {
@@ -49,7 +62,12 @@ namespace LiveCallTranslate
                 var asm = Assembly.GetExecutingAssembly();
                 using (var st = asm.GetManifestResourceStream("LiveCallTranslate.logo.png"))
                 {
-                    if (st != null) return Image.FromStream(st);
+                    // 必须复制成独立 Bitmap：Image.FromStream 要求流在图片整个
+                    // 生命周期内保持打开，流一释放真机绘制就抛 GDI+ 异常闪退
+                    // （无显示器的测试环境不触发绘制，所以测不出来）。
+                    if (st != null)
+                        using (var img = Image.FromStream(st))
+                            return new Bitmap(img);
                 }
             }
             catch { }
@@ -84,6 +102,11 @@ namespace LiveCallTranslate
             Margin = new Padding(6);
         }
         protected override void OnPaint(PaintEventArgs e)
+        {
+            try { PaintCore(e); }
+            catch (Exception ex) { CrashLog.Write("paint", ex); try { base.OnPaint(e); } catch { } }
+        }
+        void PaintCore(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -127,6 +150,11 @@ namespace LiveCallTranslate
         }
         protected override void OnPaint(PaintEventArgs e)
         {
+            try { PaintCore(e); }
+            catch (Exception ex) { CrashLog.Write("paint", ex); try { base.OnPaint(e); } catch { } }
+        }
+        void PaintCore(PaintEventArgs e)
+        {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Parent != null ? Parent.BackColor : Theme.Card);
@@ -160,6 +188,11 @@ namespace LiveCallTranslate
         }
         protected override void OnPaint(PaintEventArgs e)
         {
+            try { PaintCore(e); }
+            catch (Exception ex) { CrashLog.Write("paint", ex); try { base.OnPaint(e); } catch { } }
+        }
+        void PaintCore(PaintEventArgs e)
+        {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Parent != null ? Parent.BackColor : Theme.Card);
@@ -184,6 +217,11 @@ namespace LiveCallTranslate
         public GradientHeader() { DoubleBuffered = true; }
         protected override void OnPaint(PaintEventArgs e)
         {
+            try { PaintCore(e); }
+            catch (Exception ex) { CrashLog.Write("paint", ex); try { base.OnPaint(e); } catch { } }
+        }
+        void PaintCore(PaintEventArgs e)
+        {
             Theme.FillGradient(e.Graphics, ClientRectangle, Theme.DeepTeal, Theme.Blue);
             base.OnPaint(e);
         }
@@ -195,6 +233,11 @@ namespace LiveCallTranslate
         public Color BorderColor = Theme.Border;
         public RoundedPanel() { DoubleBuffered = true; }
         protected override void OnPaint(PaintEventArgs e)
+        {
+            try { PaintCore(e); }
+            catch (Exception ex) { CrashLog.Write("paint", ex); try { base.OnPaint(e); } catch { } }
+        }
+        void PaintCore(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -369,8 +412,12 @@ namespace LiveCallTranslate
             var bSet = BigButton("设置");
             bSelf.Click += (o, e) =>
             {
+              try
+              {
                 string report = SelfTest.Run(_s, _ctl);
                 MessageBox.Show(report, "自检结果", MessageBoxButtons.OK, MessageBoxIcon.Information);
+              }
+              catch (Exception ex) { CrashLog.Show("自检", ex); }
             };
             bSub.Click += (o, e) => ToggleSubtitle();
             bSet.Click += (o, e) =>
@@ -410,9 +457,13 @@ namespace LiveCallTranslate
             _uiTimer = new System.Windows.Forms.Timer { Interval = 150 };
             _uiTimer.Tick += (o, e) =>
             {
-                _micBar.Level = _ctl.MicLevel;
-                _peerBar.Level = _ctl.PeerLevel;
-                RefreshStatus();
+                try
+                {
+                    _micBar.Level = _ctl.MicLevel;
+                    _peerBar.Level = _ctl.PeerLevel;
+                    RefreshStatus();
+                }
+                catch (Exception ex) { CrashLog.Write("界面定时器", ex); }
             };
             _uiTimer.Start();
 
@@ -461,7 +512,7 @@ namespace LiveCallTranslate
                 Minimum = 0, Maximum = 100,
                 Value = Math.Max(0, Math.Min(100, vol)),
                 Dock = DockStyle.Fill, TickStyle = TickStyle.None,
-                BackColor = Color.Transparent
+                BackColor = Theme.Card // TrackBar 不支持透明背景，设 Transparent 直接抛异常闪退
             };
             p.Controls.Add(bar, 2, row);
             return chk;
@@ -472,6 +523,11 @@ namespace LiveCallTranslate
             _ctl.ApplyVolumes();
         }
         void SwitchMode(Mode m)
+        {
+          try { SwitchModeCore(m); }
+          catch (Exception ex) { CrashLog.Show("切换模式", ex); }
+        }
+        void SwitchModeCore(Mode m)
         {
             if (_ctl.CurrentMode == m) m = Mode.Off;
             _ctl.SetMode(m);
@@ -512,7 +568,8 @@ namespace LiveCallTranslate
             Size = new Size(760, 200);
             MinimumSize = new Size(400, 130);
             StartPosition = FormStartPosition.Manual;
-            var wa = Screen.PrimaryScreen.WorkingArea;
+            var wa = Screen.PrimaryScreen != null
+                ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 800);
             Location = new Point((wa.Width - Width) / 2, wa.Height - Height - 60);
 
             var accent = new Panel
@@ -661,6 +718,7 @@ namespace LiveCallTranslate
             var tier = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
             tier.Items.AddRange(new object[] { "GeminiLive", "Modular", "Offline" });
             tier.SelectedItem = s.EngineTier;
+            if (tier.SelectedIndex < 0) tier.SelectedIndex = 0;
             row("翻译引擎", tier);
             hint("GeminiLive = 一把谷歌 Key 全包；Modular / Offline 后续版本实现");
 
@@ -722,7 +780,7 @@ namespace LiveCallTranslate
             var saveTx = new CheckBox
             {
                 Checked = s.SaveTranscripts,
-                Text = "保存字幕记录（默认不保存）", BackColor = Color.Transparent
+                Text = "保存字幕记录（默认不保存）", BackColor = Theme.Card
             };
             row("隐私", saveTx);
 
@@ -778,10 +836,10 @@ namespace LiveCallTranslate
             cancel.FlatAppearance.BorderColor = Theme.Border;
             ok.Click += (o, e) =>
             {
-                s.EngineTier = tier.SelectedItem.ToString();
-                s.VoiceChoice = voice.SelectedItem.ToString();
-                s.MicEndpointId = ((EndpointItem)mic.SelectedItem).Id;
-                s.EarEndpointId = ((EndpointItem)ear.SelectedItem).Id;
+                if (tier.SelectedItem != null) s.EngineTier = tier.SelectedItem.ToString();
+                if (voice.SelectedItem != null) s.VoiceChoice = voice.SelectedItem.ToString();
+                if (mic.SelectedItem is EndpointItem) s.MicEndpointId = ((EndpointItem)mic.SelectedItem).Id;
+                if (ear.SelectedItem is EndpointItem) s.EarEndpointId = ((EndpointItem)ear.SelectedItem).Id;
                 s.SaveTranscripts = saveTx.Checked;
                 string k = keyBox.Text.Trim();
                 if (k != "********") SettingsStore.SetApiKey(s, k);
