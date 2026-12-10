@@ -1,4 +1,4 @@
-// 通话同传 LiveCallTranslate v1.2.0 界面点击验收（--ui-test）
+// 通话同传 LiveCallTranslate v1.2.1 界面点击验收（--ui-test）
 // 铁律：每个按钮真实点击（PostMessage BM_CLICK），每次断言界面状态真的变了，
 // 不许只看进程存活。输出逐项 PASS/FAIL 表，任一 FAIL 退出码非零。
 using System;
@@ -414,7 +414,10 @@ namespace LiveCallTranslate
                         // 确保字幕窗开着，做聊天式双向/字号/缩放断言
                         if (!_form.SubtitleOpenForTest) { Click("btnSubtitle"); Application.DoEvents(); }
                         var sub = (SubtitleForm)FindForm<SubtitleForm>();
-                        Report("字幕窗默认够大", sub != null && sub.Width >= 680 && sub.Height >= 380,
+                        Report("字幕窗默认紧凑", sub != null && sub.Width <= 580 && sub.Height <= 380,
+                            "main=" + _form.Width + "x" + _form.Height + " ");
+                        Report("主窗一屏紧凑", _form.Height <= 740, _form.Width + "x" + _form.Height);
+                        Report("字幕窗尺寸", sub != null,
                             sub != null ? sub.Width + "x" + sub.Height : "无字幕窗");
                         if (sub != null)
                         {
@@ -435,7 +438,7 @@ namespace LiveCallTranslate
                             Click("btnFontMinus"); Application.DoEvents();
                             Report("字号A-生效", sub.FontSizeForTest == fs,
                                 sub.FontSizeForTest.ToString());
-                            sub.Width = 720; Application.DoEvents();
+                            sub.Width = 560; Application.DoEvents();
                             int w0 = sub.Width;
                             sub.Width = w0 + 80; Application.DoEvents();
                             Report("字幕窗可缩放", sub.Width == w0 + 80,
