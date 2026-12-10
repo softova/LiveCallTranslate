@@ -1,4 +1,4 @@
-// 通话同传 LiveCallTranslate v1.2.0
+// 通话同传 LiveCallTranslate v1.2.1
 // 同声传译通话软件：Teams / WhatsApp / Telegram（软件版与网页版）。
 // 正常模式：软件内直通（麦→虚拟麦，对方进程抓声→耳机）
 // 翻译模式：Gemini Live 双会话（A 中→英→虚拟麦，B 对方→中文字幕+语音→耳机）
@@ -17,14 +17,14 @@ using System.Reflection;
 [assembly: AssemblyTitle("通话同传 LiveCallTranslate")]
 [assembly: AssemblyProduct("LiveCallTranslate")]
 [assembly: AssemblyDescription("Simultaneous interpretation for Teams/WhatsApp/Telegram calls")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
 
 namespace LiveCallTranslate
 {
     static class Program
     {
-        public const string Version = "1.2.0";
+        public const string Version = "1.2.1";
         public const string AppName = "通话同传";
         public const string UpdateUrl = "https://github.com/softova/LiveCallTranslate/releases";
 
@@ -32,6 +32,32 @@ namespace LiveCallTranslate
         static extern bool SetProcessDpiAwarenessContext(IntPtr value);
         [DllImport("kernel32.dll")]
         static extern bool FreeConsole();
+
+        // 布局审计：可见控件超出客户区（需滚动/被截断）逐项打印
+        static void PaintAudit(Control c, Form f, string page) { PaintAudit(c, f, page, 0); }
+        static void PaintAudit(Control c, Form f, string page, int depth)
+        {
+            foreach (Control child in c.Controls)
+            {
+                if (!child.Visible) continue;
+                var p = f.PointToClient(child.Parent.PointToScreen(child.Location));
+                if (depth <= 6 && !string.IsNullOrEmpty(child.Name))
+                    Console.WriteLine("SECTION " + page + " d" + depth + " " +
+                        child.GetType().Name +
+                        (string.IsNullOrEmpty(child.Name) ? "" : "/" + child.Name) +
+                        " at " + p.X + "," + p.Y + " " + child.Width + "x" + child.Height);
+                int right = p.X + child.Width, bottom = p.Y + child.Height;
+                if (p.X < 0 || p.Y < 0 || right > f.ClientSize.Width + 2 ||
+                    bottom > f.ClientSize.Height + 2)
+                    Console.WriteLine("OVERFLOW " + page + " " + child.GetType().Name +
+                        (string.IsNullOrEmpty(child.Name) ? "" : "/" + child.Name) +
+                        " at " + p.X + "," + p.Y + " " + child.Width + "x" + child.Height +
+                        " right=" + right + " bottom=" + bottom +
+                        " client=" + f.ClientSize.Width + "x" + f.ClientSize.Height +
+                        " text=" + (child.Text ?? "").Replace("\r", " ").Replace("\n", " "));
+                PaintAudit(child, f, page, depth + 1);
+            }
+        }
 
         [STAThread]
         static int Main(string[] args)
@@ -58,34 +84,73 @@ namespace LiveCallTranslate
                 return SelfTest.RunConsole();
             if (args.Length > 0 && args[0] == "--paint-test")
             {
-                // 强制完整绘制主界面（含 Logo/渐变/自绘控件），验证真机绘制路径不崩
+                // 全页面布局审计：六窗逐页离屏实绘存图（主/设置/字幕/修复/自检/失败弹窗）
                 try
                 {
-                    using (var f = new MainForm())
+                    string shotDir = Path.Combine(Path.GetTempPath(), "LiveCallTranslate-uitest");
+                    Directory.CreateDirectory(shotDir);
+                    var settings = SettingsStore.Load();
+                    var repair = new RepairForm(settings, null);
+                    // 填入代表性长日志再绘（不真跑修复）
+                    try
                     {
+                        var logF = typeof(RepairForm).GetField("_log",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        var headF = typeof(RepairForm).GetField("_headline",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        var btnF = typeof(RepairForm).GetField("_btnClose",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        ((TextBox)logF.GetValue(repair)).Text =
+                            "✓ 虚拟声卡 VB-CABLE 已安装，端点正常\r\n" +
+                            "✓ 系统默认声音未被改动\r\n" +
+                            "⚠ 还差：缺 麦克风、耳机/扬声器、谷歌 API Key\r\n" +
+                            "→ 插上耳麦、在设置里填 Key 后点翻译模式即可\r\n";
+                        ((Label)headF.GetValue(repair)).Text = "→ 还差：缺 麦克风、耳机/扬声器、谷歌 API Key";
+                        var rb = (Button)btnF.GetValue(repair);
+                        rb.Enabled = true; rb.Text = "关闭（去设置填 Key）";
+                    }
+                    catch { }
+                    string sampleReport =
+                        "通话同传 自检 v" + Program.Version + "\r\n" +
+                        "✓ 虚拟声卡 VB-CABLE：CABLE Input / CABLE Output 正常\r\n" +
+                        "⚠ 麦克风：未检测到可用麦克风\r\n" +
+                        "⚠ 耳机/扬声器：未检测到可用输出\r\n" +
+                        "⚠ 谷歌 API Key：未填写（设置里填入，本机加密保存）\r\n" +
+                        "→ 通话软件麦克风选 CABLE Output，扬声器按路线模式选\r\n";
+                    Form[] forms = new Form[]
+                    {
+                        new MainForm(),
+                        new SettingsForm(settings),
+                        new SubtitleForm(),
+                        repair,
+                        new SelfTestForm(sampleReport),
+                        new FailurePromptForm("翻译模式启动失败",
+                            "未填谷歌 API Key，请在设置里填入（本机加密保存）。填好后回到主界面点「翻译模式」即可开始同传。",
+                            true),
+                    };
+                    string[] names = new string[]
+                        { "main", "settings", "subtitle", "repair", "selftest", "failure" };
+                    for (int i = 0; i < forms.Length; i++)
+                    {
+                        var f = forms[i];
                         f.Show();
                         Application.DoEvents();
                         f.Refresh(); f.Update();
                         Application.DoEvents();
+                        string path = Path.Combine(shotDir, "paint-" + names[i] + ".png");
                         using (var bmp = new Bitmap(Math.Max(1, f.Width), Math.Max(1, f.Height)))
                         {
                             f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
+                            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
                         }
-                        using (var sf = new SettingsForm(SettingsStore.Load()))
-                        {
-                            sf.Show(); Application.DoEvents(); sf.Refresh(); sf.Update();
-                            using (var bmp2 = new Bitmap(Math.Max(1, sf.Width), Math.Max(1, sf.Height)))
-                                sf.DrawToBitmap(bmp2, new Rectangle(0, 0, sf.Width, sf.Height));
-                            sf.Close();
-                        }
-                        using (var sub = new SubtitleForm())
-                        {
-                            sub.Show(); Application.DoEvents(); sub.Refresh(); sub.Update();
-                            sub.Close();
-                        }
-                        Console.WriteLine("PAINT-TEST PASS title=" + f.Text);
+                        Console.WriteLine("PAINT " + names[i] + " " + f.Width + "x" + f.Height +
+                            " client=" + f.ClientSize.Width + "x" + f.ClientSize.Height +
+                            " -> " + path);
+                        PaintAudit(f, f, names[i]);
                         f.Close();
+                        f.Dispose();
                     }
+                    Console.WriteLine("PAINT-TEST PASS pages=" + forms.Length);
                     return 0;
                 }
                 catch (Exception ex)
@@ -529,7 +594,7 @@ namespace LiveCallTranslate
             if (!excludeFallback) return true;
             if (!micRecentlyActive) return true;
             if (micRms < 0.02) return true;
-            return peerRms > micRms * 1.2;
+            return peerRms > micRms * 0.35;
         }
 
         public static bool RunSelfTest()
@@ -543,7 +608,8 @@ namespace LiveCallTranslate
             ok = ok && o == "" && tr == "";
             ok = ok && ShouldFeedPeer(false, 0.01, 0.10, true);
             ok = ok && ShouldFeedPeer(true, 0.01, 0.10, false);
-            ok = ok && !ShouldFeedPeer(true, 0.05, 0.10, true);
+            ok = ok && !ShouldFeedPeer(true, 0.02, 0.10, true);
+            ok = ok && ShouldFeedPeer(true, 0.05, 0.10, true); // 对方电平低于麦克风也须喂入(v1.2.1)
             ok = ok && ShouldFeedPeer(true, 0.20, 0.10, true);
             Console.WriteLine("SUBTITLE-LOGIC " + (ok ? "PASS" : "FAIL"));
             return ok;
@@ -580,6 +646,8 @@ namespace LiveCallTranslate
         public VirtualMicState VirtualMic = VirtualMicState.Checking;
         public string VirtualMicText = "";
         public double MicLevel, PeerLevel;
+        public long PeerFedFrames, PeerDroppedFrames;
+        public int PeerTranscriptChars;
         public event Action<bool, string, string> Subtitle; // (isMine, origFrag, transFrag) 双向聊天式字幕
         public event Action<string> StatusChanged;
 
@@ -590,6 +658,7 @@ namespace LiveCallTranslate
         System.Threading.Timer _watchdog;
         DateTime _peerStartedUtc;
         bool _peerFellBack;
+        bool _forceExcludePeer; // v1.2.1: 降级后重启必须真走 EXCLUDE,不得再试全零 INCLUDE
         DateTime _lastAudioToCableUtc = DateTime.MinValue;
         string _myOrig = "", _myTrans = "", _peerOrig = "", _peerTrans = "";
         string _thinkBuf = "";
@@ -640,6 +709,7 @@ namespace LiveCallTranslate
             lock (_lock)
             {
                 StopAllLocked();
+                _forceExcludePeer = false;
                 LastFailure = FailureKind.None;
                 LastFailureReason = "";
                 CurrentMode = mode;
@@ -754,7 +824,8 @@ namespace LiveCallTranslate
                         PeerLevel = Rms(frames);
                         bool feed = SubtitleLogic.ShouldFeedPeer(_peerFellBack,
                             PeerLevel, MicLevel, DateTime.UtcNow < _micActiveUntilUtc);
-                        if (feed && _liveB != null) _liveB.SendAudio48k(frames);
+                        if (feed) { PeerFedFrames += frames.Length; if (_liveB != null) _liveB.SendAudio48k(frames); }
+                        else PeerDroppedFrames += frames.Length;
                     };
                 _mic.Start();
                 SetStatus(ModeLogic.CurrentLine(Mode.Translate, false, null) + "｜" + Langs.Name(_s.MyLang) + "→" + Langs.Name(_s.PeerLang) + "发过去，对方→" + Langs.Name(_s.MyLang) + "字幕+语音");
@@ -797,7 +868,7 @@ namespace LiveCallTranslate
                     _thinkLastUtc = DateTime.UtcNow;
                 }
                 if (isA) _myOrig = TrimLine(_myOrig + t);
-                else _peerOrig = TrimLine(_peerOrig + t);
+                else { _peerOrig = TrimLine(_peerOrig + t); PeerTranscriptChars += t.Length; }
                 var h = Subtitle; if (h != null) h(isA, t, "");
             };
             s.OutputTranscript += t =>
@@ -855,7 +926,7 @@ namespace LiveCallTranslate
         {
             int pid; string label;
             _peerFellBack = false;
-            if (CallApps.Detect(out pid, out label))
+            if (!_forceExcludePeer && CallApps.Detect(out pid, out label))
             {
                 try
                 {
@@ -870,7 +941,8 @@ namespace LiveCallTranslate
             // 降级：排除自身进程树（天然排掉自己播的中文）
             _peer = CaptureStream.ForProcess(Process.GetCurrentProcess().Id, true);
             _peer.Start();
-            CaptureMethod = "降级抓取（排除自身）";
+            CaptureMethod = _forceExcludePeer ? "降级抓取（排除自身，原抓法全零）" : "降级抓取（排除自身）";
+            _peerFellBack = true;
             _peerFellBack = true;
             _peerStartedUtc = DateTime.UtcNow;
         }
@@ -962,15 +1034,14 @@ namespace LiveCallTranslate
                         (DateTime.UtcNow - _peerStartedUtc).TotalSeconds > 8 &&
                         _peer.TotalFrames > 48000 * 4 && _peer.NonZeroRatio < 0.0001)
                     {
-                        try { _peer.Stop(); _peer.Dispose(); } catch { }
-                        _peer = CaptureStream.ForProcess(Process.GetCurrentProcess().Id, true);
-                        // 重新挂回调：简化为重启当前模式
+                        // v1.2.1 根因修复: 旧代码重启模式时 StartPeerCaptureLocked
+                        // 又重新走 INCLUDE(全零)却标注降级,B路永远无声。
+                        // 必须置 _forceExcludePeer 后重启,真走 EXCLUDE。
                         var m = CurrentMode;
                         StopAllLocked();
+                        _forceExcludePeer = true;
                         CurrentMode = m;
                         StartLocked(m);
-                        _peerFellBack = true;
-                        CaptureMethod = "降级抓取（排除自身，原抓法全零）";
                         SetStatus(StatusText + "｜抓声已降级");
                         return;
                     }
@@ -1039,6 +1110,7 @@ namespace LiveCallTranslate
                 sb.AppendLine("状态: " + ctl.StatusText);
                 sb.AppendLine("抓声方式: " + ctl.CaptureMethod);
                 sb.AppendLine("引擎状态: " + ctl.EngineState);
+                sb.AppendLine("B路喂入帧: " + ctl.PeerFedFrames + " 门控丢弃帧: " + ctl.PeerDroppedFrames + " B路原文字符: " + ctl.PeerTranscriptChars);
                 sb.AppendLine("虚拟麦占用: " + (ctl.CurrentMode == Mode.Off
                     ? "未启动模式，不检测" : ctl.VirtualMicText));
             }
@@ -1087,9 +1159,13 @@ namespace LiveCallTranslate
             var capture = CaptureStream.ForEndpoint(cableOut.Id);
             var sw = Stopwatch.StartNew();
             double firstLoudMs = -1; double peak = 0; long frames = 0;
+            bool armed = false;
             capture.Frames += f =>
             {
+                if (!armed) return;
                 frames += f.Length;
+                // 突发在流内 1000ms 处；此前的大声是 VB-CABLE 残留旧音频，不计
+                if (sw.Elapsed.TotalMilliseconds < 900) return;
                 foreach (var v in f)
                 {
                     if (Math.Abs(v) > peak) peak = Math.Abs(v);
@@ -1103,6 +1179,7 @@ namespace LiveCallTranslate
             Thread.Sleep(2500);
             firstLoudMs = -1; peak = 0; frames = 0;
             sw.Restart();
+            armed = true;
             // 1 秒静音后 440Hz/0.3 突发 0.5 秒
             var silence = new float[48000];
             render.Write(silence);
@@ -1125,7 +1202,8 @@ namespace LiveCallTranslate
         public static int TestUpdaterLogic()
         {
             bool cmp = Updater.CompareVersion("1.2.0", "1.1.0") > 0 &&
-                       Updater.CompareVersion("v1.2.0", "1.2.0") == 0 &&
+                       Updater.CompareVersion("v1.2.1", "1.2.0") > 0 &&
+                       Updater.CompareVersion("v1.2.1", "1.2.1") == 0 &&
                        Updater.CompareVersion("1.2.0", "1.10.0") < 0;
             byte[] data = System.Text.Encoding.UTF8.GetBytes("hello-update");
             string good = Updater.Sha256Hex(data);
