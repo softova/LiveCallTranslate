@@ -380,8 +380,8 @@ namespace LiveCallTranslate
                     return "⚠ " + label + " 已选 CABLE Output 但未在采集（可能已静音或未接通），取消静音/接通后应变绿";
                 case VirtualMicState.NotOccupied:
                     return "⚠ " + (mode == Mode.Translate
-                        ? "对方收不到英文：通话软件麦克风还没选 CABLE Output。"
-                        : "对方听不到你：通话软件麦克风还没选 CABLE Output。") + StepsText();
+                        ? "对方收不到英文：虚拟麦还没被通话软件占用，麦克风还没选 CABLE Output。"
+                        : "对方听不到你：虚拟麦还没被通话软件占用，麦克风还没选 CABLE Output。") + StepsText();
                 case VirtualMicState.Unknown:
                     return "⚠ 虚拟麦占用检测失败，无法确认对方能否收到；请确认通话软件麦克风已选 CABLE Output";
                 default:
