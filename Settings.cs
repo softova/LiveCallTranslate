@@ -29,8 +29,8 @@ namespace LiveCallTranslate
         public string MyLang = "zh";
         public string PeerLang = "en"; // auto=自动检测
         public int SubtitleFontSize = 18;
-        public int SubtitleWidth = 720;
-        public int SubtitleHeight = 420;
+        public int SubtitleWidth = 560;
+        public int SubtitleHeight = 360;
     }
 
     public static class SettingsStore
