@@ -1,4 +1,4 @@
-// 通话同传 LiveCallTranslate v1.1.1 界面点击验收（--ui-test）
+// 通话同传 LiveCallTranslate v1.2.0 界面点击验收（--ui-test）
 // 铁律：每个按钮真实点击（PostMessage BM_CLICK），每次断言界面状态真的变了，
 // 不许只看进程存活。输出逐项 PASS/FAIL 表，任一 FAIL 退出码非零。
 using System;
@@ -32,6 +32,7 @@ namespace LiveCallTranslate
         static bool _subtitleWasOpen;
         static bool _normalWasRunning;
         static string _shotDir;
+        static bool _inTick;
 
         public static int Run()
         {
@@ -42,6 +43,8 @@ namespace LiveCallTranslate
             var timer = new System.Windows.Forms.Timer { Interval = 500 };
             timer.Tick += (o, e) =>
             {
+                if (_inTick) return; // DoEvents 重入保护，防递归栈溢出
+                _inTick = true;
                 try { Tick(); }
                 catch (Exception ex)
                 {
@@ -53,6 +56,7 @@ namespace LiveCallTranslate
                     Report("watchdog", false, "超时未完成，卡在 step " + _step);
                     Finish();
                 }
+                _inTick = false;
             };
             _form.Shown += (o, e) => timer.Start();
             Application.Run(_form);
@@ -257,8 +261,8 @@ namespace LiveCallTranslate
                             Report("翻译模式选中态", bt.Selected && running,
                                 "Selected=" + bt.Selected + " | " + _form.StatusForTest);
                             Report("A/B双路状态都显示",
-                                _form.EngineForTest.Contains("A(我→英)") &&
-                                _form.EngineForTest.Contains("B(对方→中)"),
+                                _form.EngineForTest.Contains("A(我→") &&
+                                _form.EngineForTest.Contains("B(对方→"),
                                 _form.EngineForTest);
                             _normalWasRunning = running; // 复用标志：需再点停止
                         }
@@ -406,12 +410,113 @@ namespace LiveCallTranslate
                     if (!Wait(2)) return;
                     Report("字幕窗切换", _form.SubtitleOpenForTest != _subtitleWasOpen,
                         "before=" + _subtitleWasOpen + " after=" + _form.SubtitleOpenForTest);
+                    {
+                        // 确保字幕窗开着，做聊天式双向/字号/缩放断言
+                        if (!_form.SubtitleOpenForTest) { Click("btnSubtitle"); Application.DoEvents(); }
+                        var sub = (SubtitleForm)FindForm<SubtitleForm>();
+                        Report("字幕窗默认够大", sub != null && sub.Width >= 680 && sub.Height >= 380,
+                            sub != null ? sub.Width + "x" + sub.Height : "无字幕窗");
+                        if (sub != null)
+                        {
+                            sub.AddFragment(true, "你好，明天见。", "Hello, see you tomorrow.");
+                            sub.AddFragment(false, "Sounds good.", "听起来不错。");
+                            Application.DoEvents();
+                            Report("字幕双向聊天记录",
+                                sub.EntryCountForTest >= 2 &&
+                                sub.TextForTest.Contains("我") &&
+                                sub.TextForTest.Contains("对方") &&
+                                sub.TextForTest.Contains("Hello") &&
+                                sub.TextForTest.Contains("听起来不错"),
+                                "entries=" + sub.EntryCountForTest);
+                            int fs = sub.FontSizeForTest;
+                            Click("btnFontPlus"); Application.DoEvents();
+                            Report("字号A+生效", sub.FontSizeForTest == fs + 2,
+                                fs + "->" + sub.FontSizeForTest);
+                            Click("btnFontMinus"); Application.DoEvents();
+                            Report("字号A-生效", sub.FontSizeForTest == fs,
+                                sub.FontSizeForTest.ToString());
+                            sub.Width = 720; Application.DoEvents();
+                            int w0 = sub.Width;
+                            sub.Width = w0 + 80; Application.DoEvents();
+                            Report("字幕窗可缩放", sub.Width == w0 + 80,
+                                w0 + "->" + sub.Width);
+                            for (int i = 0; i < 30; i++)
+                                sub.AddFragment(i % 2 == 0, "历史句" + i, "history " + i);
+                            Application.DoEvents();
+                            Report("字幕历史可滚动保留", sub.EntryCountForTest >= 10 &&
+                                sub.TextForTest.Contains("history"),
+                                "entries=" + sub.EntryCountForTest);
+                        }
+                    }
                     Click("btnSubtitle");
                     Next();
                     break;
                 case 20:
                     if (!Wait(2)) return;
                     Report("字幕窗切回", _form.SubtitleOpenForTest == _subtitleWasOpen, "");
+                    {
+                        var cmbMy = Find("cmbMyLang") as ComboBox;
+                        var cmbPeer = Find("cmbPeerLang") as ComboBox;
+                        Report("语言选择存在", cmbMy != null && cmbPeer != null &&
+                            cmbMy.Items.Count >= 10 && cmbPeer.Items.Count >= 10,
+                            (cmbMy != null ? cmbMy.Text : "?") + " / " +
+                            (cmbPeer != null ? cmbPeer.Text : "?"));
+                        if (cmbPeer != null)
+                        {
+                            string before = SettingsStore.Load().PeerLang;
+                            // 选法语（fr）验证落盘，再选回原值
+                            for (int i = 0; i < cmbPeer.Items.Count; i++)
+                                if (cmbPeer.Items[i].ToString() == "法语") cmbPeer.SelectedIndex = i;
+                            Application.DoEvents();
+                            Report("对方语言切换落盘",
+                                SettingsStore.Load().PeerLang == "fr",
+                                before + "->" + SettingsStore.Load().PeerLang);
+                            for (int i = 0; i < cmbPeer.Items.Count; i++)
+                                if (cmbPeer.Items[i].ToString() == Langs.Name(before))
+                                    cmbPeer.SelectedIndex = i;
+                            Application.DoEvents();
+                            Report("对方语言切回", SettingsStore.Load().PeerLang == before,
+                                SettingsStore.Load().PeerLang);
+                        }
+                    }
+                    {
+                        var chkThink = Find("chkThink") as ToggleSwitch;
+                        Report("思考模式开关存在", chkThink != null, "");
+                        if (chkThink != null)
+                        {
+                            bool before = SettingsStore.Load().ThinkMode;
+                            Click("chkThink"); Application.DoEvents();
+                            Report("思考模式切换落盘",
+                                SettingsStore.Load().ThinkMode == !before,
+                                before + "->" + SettingsStore.Load().ThinkMode);
+                            var lbl = Find("thinkState") as Label;
+                            Report("思考模式状态醒目显示", lbl != null &&
+                                lbl.Text.Contains(!before ? "思考模式：开" : "思考模式：关"),
+                                lbl != null ? lbl.Text : "?");
+                            Click("chkThink"); Application.DoEvents();
+                            Report("思考模式切回", SettingsStore.Load().ThinkMode == before, "");
+                        }
+                    }
+                    {
+                        var b1 = Find("btnRoute1") as Button;
+                        var b2 = Find("btnRoute2") as Button;
+                        Report("模式一/二标签存在", b1 != null && b2 != null, "");
+                        if (b1 != null && b2 != null)
+                        {
+                            int before = SettingsStore.Load().RouteMode;
+                            Click("btnRoute2"); Application.DoEvents();
+                            Report("切模式二落盘", SettingsStore.Load().RouteMode == 2, "");
+                            var hint = Find("routeHint") as Label;
+                            Report("路线引导随模式变", hint != null &&
+                                hint.Text.Contains("当前模式二") &&
+                                hint.Text.Contains("CABLE In 16ch"),
+                                hint != null ? hint.Text : "?");
+                            Click("btnRoute1"); Application.DoEvents();
+                            Report("切模式一落盘", SettingsStore.Load().RouteMode == 1, "");
+                            // 切回原选择（自动=0 时点推荐模式等效恢复手动值，记录差异）
+                            if (before == 2) { Click("btnRoute2"); Application.DoEvents(); }
+                        }
+                    }
                     Next();
                     break;
                 case 21: // 设置打开
@@ -421,6 +526,11 @@ namespace LiveCallTranslate
                 case 22:
                     if (!Wait(2)) return;
                     Report("设置窗出现", FindForm<SettingsForm>() != null, "");
+                    {
+                        var cmb = Find("cmbKeyType") as ComboBox;
+                        Report("Key类型可选Gemini/Vertex", cmb != null && cmb.Items.Count == 2,
+                            cmb != null ? cmb.Text : "无下拉");
+                    }
                     Report("点击测试Key连接", Click("btnTestKey"), "");
                     Next();
                     break;
@@ -478,8 +588,10 @@ namespace LiveCallTranslate
                         using (var sub = new SubtitleForm())
                         {
                             sub.Show(); Application.DoEvents();
-                            sub.SetText("We can deliver next Tuesday.",
-                                "设备下周二可以送到。");
+                            sub.AddFragment(true, "设备下周二可以送到。",
+                                "We can deliver next Tuesday.");
+                            sub.AddFragment(false, "Perfect, thank you.",
+                                "太好了，谢谢。");
                             Application.DoEvents();
                             PaintShot(sub, "subtitle.png");
                             sub.Close();
