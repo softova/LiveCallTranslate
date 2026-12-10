@@ -22,6 +22,15 @@ namespace LiveCallTranslate
         public int PeerVoiceVol = 75;
         public bool SaveTranscripts = false;
         public string EncryptedKeyB64 = ""; // DPAPI 密文 base64，绝不存明文
+        public string KeyType = "Gemini"; // Gemini / Vertex（Express Key）
+        public bool ThinkMode = false;
+        public int RouteMode = 0; // 0自动推荐 1有Voicemeeter 2无Voicemeeter
+        public bool AutoCheckUpdate = true;
+        public string MyLang = "zh";
+        public string PeerLang = "en"; // auto=自动检测
+        public int SubtitleFontSize = 18;
+        public int SubtitleWidth = 720;
+        public int SubtitleHeight = 420;
     }
 
     public static class SettingsStore
