@@ -1,1 +1,1 @@
-9883c522808d67928cafe0904ad6deb244bd2f540e59d725b7c1e39ae5d85ecf  LiveCallTranslate.exe
+a7dac63ceb82b02f71b154209d58c3252df40ba37c3b909433e5bc7f0adf88eb  LiveCallTranslate.exe
