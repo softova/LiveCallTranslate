@@ -1,4 +1,4 @@
-// 通话同传 LiveCallTranslate v1.2.1 界面层
+// 通话同传 LiveCallTranslate v1.2.2 界面层
 // 设计：深青→蓝渐变 + 橙色点缀，与 Logo 统一；字大按钮大，高缩放不截断。
 using System;
 using System.Collections.Generic;
@@ -139,12 +139,12 @@ namespace LiveCallTranslate
             }
             Color tc = _selected ? Color.White : Color.FromArgb(90, 105, 120);
             Color sc = _selected ? Color.FromArgb(225, 245, 250) : Color.FromArgb(130, 145, 160);
-            using (var f = new Font(Theme.FontName, 15.5f, FontStyle.Bold))
+            using (var f = new Font(Theme.FontName, 14.5f, FontStyle.Bold))
             using (var b = new SolidBrush(tc))
-                g.DrawString(Title, f, b, 16, 5);
-            using (var f = new Font(Theme.FontName, 10.5f))
+                g.DrawString(Title, f, b, 16, 3);
+            using (var f = new Font(Theme.FontName, 9.5f))
             using (var b = new SolidBrush(sc))
-                g.DrawString(Sub, f, b, 16, 32);
+                g.DrawString(Sub, f, b, 16, 27);
             // 状态徽标：选中=橙色「✓ 当前模式 · 运行中」，未选=灰色提示，肉眼一眼可辨
             string badge = _selected ? "✓ 当前模式 · 运行中" : StateHint;
             using (var f = new Font(Theme.FontName, 10f, FontStyle.Bold))
@@ -721,7 +721,7 @@ namespace LiveCallTranslate
             bool noVm = route == 2; string spk = VirtualMicLogic.SpeakerForRoute(route);
             return "麦克风=CABLE Output · 扬声器=" + spk +
                    (noVm ? "（不用装 Voicemeeter）" : " 且关 AUX 路 A1") +
-                   " · 静音用本软件开关";
+                   " · 静音用本软件开关 · 戴耳机可根除回声";
         }
         static Button RouteButton(string name, string text)
         {
@@ -1015,18 +1015,32 @@ namespace LiveCallTranslate
         }
     }
 
-    // ---------------- 悬浮字幕窗（聊天记录式，双向） ----------------
+    // ---------------- 悬浮字幕窗（聊天记录式，双向，稳定渲染） ----------------
+    // v1.2.2: 历史区只追加不重写（旧版每片段 Clear 全量重绘=闪烁）；
+    // 进行中 partial 在底部固定区单独更新，不触发历史重排/滚动；
+    // 原文合并锁定已确认前缀，定稿后才进历史，跳变不回写历史。
     class SubtitleForm : Form
     {
         class Entry { public bool Mine; public string Orig = ""; public string Trans = ""; public DateTime LastUtc; }
-        readonly List<Entry> _entries = new List<Entry>();
-        readonly RichTextBox _box;
+        readonly List<Entry> _committed = new List<Entry>();
+        Entry _live;                       // 进行中条目（底部固定区）
+        readonly RichTextBox _box;         // 历史区：append-only
+        readonly Panel _livePanel;
+        readonly Label _liveLabel;
         readonly AppSettings _s;
+        readonly System.Windows.Forms.Timer _timer;             // 合并刷新 + 静默定稿
         int _fontSize;
         bool _stickBottom = true;
+        bool _liveDirty;
+        int _historyRewrites;              // 全量重写次数（测试断言应为0，改字号除外）
         public int FontSizeForTest { get { return _fontSize; } }
-        public int EntryCountForTest { get { return _entries.Count; } }
-        public string TextForTest { get { return _box.Text; } }
+        public int EntryCountForTest { get { return _committed.Count + (_live != null ? 1 : 0); } }
+        public int HistoryRewriteCountForTest { get { return _historyRewrites; } }
+        public string HistoryTextForTest { get { return _box.Text; } }
+        public string TextForTest
+        {
+            get { return _box.Text + (_live != null ? LiveText() : ""); }
+        }
 
         public SubtitleForm() : this(SettingsStore.Load()) { }
         public SubtitleForm(AppSettings s)
@@ -1036,6 +1050,7 @@ namespace LiveCallTranslate
             Text = "通话同传字幕";
             Icon = Theme.LoadIcon();
             TopMost = true;
+            DoubleBuffered = true;
             FormBorderStyle = FormBorderStyle.Sizable;
             BackColor = Color.FromArgb(13, 26, 38);
             Size = new Size(Math.Max(420, Math.Min(560, _s.SubtitleWidth)), Math.Max(260, Math.Min(360, _s.SubtitleHeight)));
@@ -1065,19 +1080,52 @@ namespace LiveCallTranslate
                 btnMinus.Location = new Point(head.Width - 112, 6);
             };
 
+            _livePanel = new Panel
+            {
+                Dock = DockStyle.Bottom, Height = 92,
+                BackColor = Color.FromArgb(18, 36, 52), Padding = new Padding(12, 6, 12, 6)
+            };
+            _liveLabel = new Label
+            {
+                Name = "subtitleLive", Dock = DockStyle.Fill, AutoEllipsis = true,
+                ForeColor = Color.White, BackColor = Color.Transparent,
+                Font = new Font(Theme.FontName, _fontSize, FontStyle.Bold),
+                Text = "（开始通话后，我和对方的话都会显示在这里，可上翻看历史）"
+            };
+            _livePanel.Controls.Add(_liveLabel);
+            _livePanel.DoubleClick += (o, e) => Close();
+
             _box = new RichTextBox
             {
                 Name = "subtitleBox", Dock = DockStyle.Fill, ReadOnly = true,
                 BackColor = Color.FromArgb(13, 26, 38), ForeColor = Color.White,
                 BorderStyle = BorderStyle.None, ScrollBars = RichTextBoxScrollBars.Vertical,
-                Font = new Font(Theme.FontName, _fontSize)
+                Font = new Font(Theme.FontName, _fontSize), HideSelection = true
             };
+            // 用户上翻=不抢滚动；滚回向下=恢复跟随
             _box.MouseWheel += (o, e) => { _stickBottom = e.Delta < 0; };
             _box.DoubleClick += (o, e) => Close();
             Controls.Add(_box);
+            Controls.Add(_livePanel);
             Controls.Add(head);
+
+            _timer = new System.Windows.Forms.Timer { Interval = 150 };
+            _timer.Tick += (o, e) =>
+            {
+                try
+                {
+                    if (_liveDirty) { _liveDirty = false; RefreshLive(); }
+                    // 静默 2.5 秒定稿进历史（只追加一次）
+                    if (_live != null &&
+                        (DateTime.UtcNow - _live.LastUtc).TotalSeconds > 2.5)
+                        CommitLive();
+                }
+                catch { }
+            };
+            _timer.Start();
             FormClosing += (o, e) =>
             {
+                _timer.Stop();
                 try
                 {
                     _s.SubtitleWidth = Width; _s.SubtitleHeight = Height;
@@ -1085,7 +1133,6 @@ namespace LiveCallTranslate
                     SettingsStore.Save(_s);
                 } catch { }
             };
-            Render();
         }
         Button FontButton(string text, string name)
         {
@@ -1100,58 +1147,94 @@ namespace LiveCallTranslate
         void ChangeFont(int delta)
         {
             _fontSize = Math.Max(12, Math.Min(32, _fontSize + delta));
-            Render();
+            _liveLabel.Font = new Font(Theme.FontName, _fontSize, FontStyle.Bold);
+            // 改字号是用户动作，允许一次性重排历史
+            _historyRewrites++;
+            _box.Clear();
+            foreach (var en in _committed) AppendEntry(en);
+            RefreshLive();
+            if (_stickBottom) ScrollBottom();
         }
-        // 流式片段：同侧 3 秒内并入当前条，超时或换侧新建一条（聊天记录）
+        // 片段合并：锁定已确认前缀。增量直接接；累计式片段取更长者；
+        // 重叠片段只补尾巴。已显示文字永不被改写（防中文跳变）。
+        internal static string MergeFragment(string existing, string frag)
+        {
+            if (string.IsNullOrEmpty(frag)) return existing ?? "";
+            if (string.IsNullOrEmpty(existing)) return frag;
+            if (frag.StartsWith(existing, StringComparison.Ordinal)) return frag;
+            if (existing.StartsWith(frag, StringComparison.Ordinal)) return existing;
+            int max = Math.Min(existing.Length, frag.Length);
+            for (int k = max; k > 0; k--)
+                if (existing.EndsWith(frag.Substring(0, k), StringComparison.Ordinal))
+                    return existing + frag.Substring(k);
+            return existing + frag;
+        }
         public void AddFragment(bool mine, string origFrag, string transFrag)
         {
-            if (string.IsNullOrEmpty(origFrag) && string.IsNullOrEmpty(transFrag)) return;
-            Entry cur = _entries.Count > 0 ? _entries[_entries.Count - 1] : null;
-            if (cur == null || cur.Mine != mine ||
-                (DateTime.UtcNow - cur.LastUtc).TotalSeconds > 3.0)
-            {
-                cur = new Entry { Mine = mine };
-                _entries.Add(cur);
-                if (_entries.Count > 200) _entries.RemoveAt(0);
-            }
-            if (!string.IsNullOrEmpty(origFrag)) cur.Orig += origFrag;
-            if (!string.IsNullOrEmpty(transFrag)) cur.Trans += transFrag;
-            cur.LastUtc = DateTime.UtcNow;
-            Render();
+            origFrag = ZhConv.ToSimplified(origFrag ?? "");
+            transFrag = ZhConv.ToSimplified(transFrag ?? "");
+            if (origFrag.Length == 0 && transFrag.Length == 0) return;
+            if (_live != null && _live.Mine != mine) CommitLive();
+            if (_live == null) _live = new Entry { Mine = mine };
+            _live.Orig = MergeFragment(_live.Orig, origFrag);
+            _live.Trans = MergeFragment(_live.Trans, transFrag);
+            _live.LastUtc = DateTime.UtcNow;
+            _liveDirty = true;   // 由定时器合并刷新，不逐片段重绘
         }
         public void SetText(string orig, string trans) { AddFragment(false, orig, trans); }
-        void Render()
+        public void CommitLiveForTest() { CommitLive(); RefreshLive(); }
+        string LiveText()
+        {
+            if (_live == null) return "";
+            string who = _live.Mine ? "我（" + Langs.Name(_s.MyLang) + "） "
+                                    : "对方（" + Langs.Name(_s.PeerLang) + "） ";
+            return who + _live.Orig + "\n" + _live.Trans;
+        }
+        void RefreshLive()
+        {
+            if (_live == null)
+            {
+                _liveLabel.ForeColor = Color.FromArgb(140, 160, 185);
+                _liveLabel.Text = "…";
+                return;
+            }
+            _liveLabel.ForeColor = _live.Mine
+                ? Color.FromArgb(160, 215, 255) : Color.FromArgb(255, 200, 160);
+            string txt = LiveText();
+            if (_liveLabel.Text != txt) _liveLabel.Text = txt;
+        }
+        void CommitLive()
+        {
+            if (_live == null) return;
+            var en = _live; _live = null;
+            _committed.Add(en);
+            if (_committed.Count > 200) _committed.RemoveAt(0);
+            AppendEntry(en);                    // 历史只追加，永不 Clear
+            if (_stickBottom) ScrollBottom();   // 仅新条目滚底，上翻不抢
+            _liveDirty = true;
+        }
+        void ScrollBottom()
         {
             try
             {
-                int scrollPos = _box.SelectionStart;
-                _box.Clear();
-                if (_entries.Count == 0)
-                {
-                    Append("（开始通话后，我和对方的话都会显示在这里，可上翻看历史）",
-                        Color.FromArgb(140, 160, 185), _fontSize - 3, false);
-                }
-                foreach (var en in _entries)
-                {
-                    Append(en.Mine ? "我（" + Langs.Name(_s.MyLang) + "） " : "对方（" + Langs.Name(_s.PeerLang) + "） ",
-                        en.Mine ? Color.FromArgb(96, 190, 255) : Theme.Orange,
-                        _fontSize - 2, true);
-                    if (en.Orig.Length > 0)
-                        Append(en.Orig + "\n", Color.FromArgb(159, 180, 204),
-                            Math.Max(10, _fontSize - 5), false);
-                    else Append("\n", Color.White, _fontSize, false);
-                    if (en.Trans.Length > 0)
-                        Append(en.Trans + "\n", Color.White, _fontSize, true);
-                    Append("\n", Color.White, 6, false);
-                }
-                if (_stickBottom)
-                {
-                    _box.SelectionStart = _box.TextLength;
-                    _box.ScrollToCaret();
-                }
-                else _box.SelectionStart = Math.Min(scrollPos, _box.TextLength);
+                _box.SelectionStart = _box.TextLength;
+                _box.SelectionLength = 0;
+                _box.ScrollToCaret();
             }
             catch { }
+        }
+        void AppendEntry(Entry en)
+        {
+            Append(en.Mine ? "我（" + Langs.Name(_s.MyLang) + "） " : "对方（" + Langs.Name(_s.PeerLang) + "） ",
+                en.Mine ? Color.FromArgb(96, 190, 255) : Theme.Orange,
+                _fontSize - 2, true);
+            if (en.Orig.Length > 0)
+                Append(en.Orig + "\n", Color.FromArgb(159, 180, 204),
+                    Math.Max(10, _fontSize - 5), false);
+            else Append("\n", Color.White, _fontSize, false);
+            if (en.Trans.Length > 0)
+                Append(en.Trans + "\n", Color.White, _fontSize, true);
+            Append("\n", Color.White, 6, false);
         }
         void Append(string text, Color color, int size, bool bold)
         {
