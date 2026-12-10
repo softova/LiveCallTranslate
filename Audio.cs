@@ -45,8 +45,76 @@ namespace LiveCallTranslate
         }
     }
 
+    // One audio session on a capture endpoint (who is recording from it).
+    public class CaptureSessionInfo
+    {
+        public int Pid;
+        public string ProcessName; // e.g. "chrome", null when unknown
+        public int State;          // AudioSessionState: 0=inactive 1=active 2=expired
+    }
+
     public static class AudioDevices
     {
+        // Enumerate sessions recording from a capture endpoint via
+        // IAudioSessionManager2. Returns null on failure (caller must show
+        // "detection failed", never guess occupied/not-occupied).
+        public static List<CaptureSessionInfo> ListCaptureSessions(string endpointId)
+        {
+            IMMDeviceEnumerator en = null;
+            IMMDevice dev = null;
+            IAudioSessionManager2 mgr = null;
+            IAudioSessionEnumerator sessions = null;
+            try
+            {
+                en = Wasapi.CreateEnumerator();
+                int hr = en.GetDevice(endpointId, out dev);
+                if (hr != 0 || dev == null) return null;
+                Guid iid = typeof(IAudioSessionManager2).GUID;
+                object iface;
+                hr = dev.Activate(ref iid, 23 /*CLSCTX_ALL*/, IntPtr.Zero, out iface);
+                if (hr != 0 || iface == null) return null;
+                mgr = (IAudioSessionManager2)iface;
+                hr = mgr.GetSessionEnumerator(out sessions);
+                if (hr != 0 || sessions == null) return null;
+                int count;
+                if (sessions.GetCount(out count) != 0) return null;
+                var result = new List<CaptureSessionInfo>();
+                for (int i = 0; i < count; i++)
+                {
+                    IAudioSessionControl ctl = null;
+                    try
+                    {
+                        if (sessions.GetSession(i, out ctl) != 0 || ctl == null) continue;
+                        var ctl2 = ctl as IAudioSessionControl2;
+                        if (ctl2 == null) continue;
+                        uint pid; int state;
+                        if (ctl2.GetProcessId(out pid) != 0) continue;
+                        if (ctl.GetState(out state) != 0) state = 0;
+                        string name = null;
+                        try
+                        {
+                            using (var proc = System.Diagnostics.Process.GetProcessById((int)pid))
+                                name = proc.ProcessName;
+                        }
+                        catch { }
+                        result.Add(new CaptureSessionInfo
+                        { Pid = (int)pid, ProcessName = name, State = state });
+                    }
+                    catch { }
+                    finally { Wasapi.Release(ctl); }
+                }
+                return result;
+            }
+            catch { return null; }
+            finally
+            {
+                Wasapi.Release(sessions);
+                Wasapi.Release(mgr);
+                Wasapi.Release(dev);
+                Wasapi.Release(en);
+            }
+        }
+
         // Active endpoints only. render=true: playback, render=false: recording.
         public static List<EndpointInfo> ListEndpoints(bool render)
         {
@@ -1775,6 +1843,55 @@ namespace LiveCallTranslate
         int Reset();
         int SetEventHandle(IntPtr eventHandle);
         int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object service);
+    }
+
+    [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionManager2
+    {
+        int GetAudioSessionControl(ref Guid sessionGuid, uint streamFlags,
+            out IAudioSessionControl sessionControl);
+        int GetSimpleAudioVolume(ref Guid sessionGuid, uint streamFlags, out IntPtr audioVolume);
+        int GetSessionEnumerator(out IAudioSessionEnumerator sessionEnum);
+        int RegisterSessionNotification(IntPtr sessionNotification);
+        int UnregisterSessionNotification(IntPtr sessionNotification);
+        int RegisterDuckNotification([MarshalAs(UnmanagedType.LPWStr)] string sessionId,
+            IntPtr duckNotification);
+        int UnregisterDuckNotification(IntPtr duckNotification);
+    }
+
+    [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionEnumerator
+    {
+        int GetCount(out int sessionCount);
+        int GetSession(int sessionCount, out IAudioSessionControl session);
+    }
+
+    [ComImport, Guid("F4B1A599-7266-4319-A8CA-E70ACB11E8CD"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionControl
+    {
+        int GetState(out int state);
+        int GetDisplayName([MarshalAs(UnmanagedType.LPWStr)] out string displayName);
+        int SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string displayName, ref Guid eventContext);
+        int GetIconPath([MarshalAs(UnmanagedType.LPWStr)] out string iconPath);
+        int SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string iconPath, ref Guid eventContext);
+        int GetGroupingParam(out Guid groupingId);
+        int SetGroupingParam(ref Guid groupingId, ref Guid eventContext);
+        int RegisterAudioSessionNotification(IntPtr newNotifications);
+        int UnregisterAudioSessionNotification(IntPtr newNotifications);
+    }
+
+    [ComImport, Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionControl2 : IAudioSessionControl
+    {
+        int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string sessionId);
+        int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string sessionInstanceId);
+        int GetProcessId(out uint processId);
+        int IsSystemSoundsSession();
+        int SetDuckingPreference(bool optOut);
     }
 
     [ComImport, Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"),
