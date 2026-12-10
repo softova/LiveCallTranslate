@@ -1,4 +1,4 @@
-// 通话同传 LiveCallTranslate v1.1.0 界面点击验收（--ui-test）
+// 通话同传 LiveCallTranslate v1.1.1 界面点击验收（--ui-test）
 // 铁律：每个按钮真实点击（PostMessage BM_CLICK），每次断言界面状态真的变了，
 // 不许只看进程存活。输出逐项 PASS/FAIL 表，任一 FAIL 退出码非零。
 using System;
@@ -157,6 +157,12 @@ namespace LiveCallTranslate
                         Report("初始两卡均未选中", bn != null && bt != null && !bn.Selected && !bt.Selected,
                             "normal.Selected=" + (bn != null && bn.Selected) +
                             " translate.Selected=" + (bt != null && bt.Selected));
+                        string _lbl;
+                        Report("虚拟麦占用判定逻辑",
+                            VirtualMicLogic.Evaluate(new List<CaptureSessionInfo>(), 1, out _lbl)
+                                == VirtualMicState.NotOccupied &&
+                            VirtualMicLogic.Evaluate(null, 1, out _lbl)
+                                == VirtualMicState.Unknown, "");
                         Report("一键修复按钮存在", Find("btnFix") != null,
                             "状态卡橙色修复钮可见=" + _form.RepairVisibleForTest);
                         Next();
@@ -170,6 +176,11 @@ namespace LiveCallTranslate
                     if (FindForm<FailurePromptForm>() == null &&
                         _form.CtlForTest.CurrentMode != Mode.Normal &&
                         _waitTicks++ < 60) return;
+                    // 等虚拟麦占用检测出结论（防抖约 4 秒，上限 15 秒）
+                    if (FindForm<FailurePromptForm>() == null &&
+                        _form.CtlForTest.CurrentMode == Mode.Normal &&
+                        _form.CtlForTest.VirtualMic == VirtualMicState.Checking &&
+                        _waitTicks++ < 90) return;
                     {
                         var prompt = FindForm<FailurePromptForm>();
                         var bn = (ModeCard)Find("btnNormal");
@@ -189,6 +200,15 @@ namespace LiveCallTranslate
                                 "Selected=" + bn.Selected + " mode=" + _form.CtlForTest.CurrentMode);
                             Report("正常模式状态行", _form.StatusForTest.Contains("当前：正常模式"),
                                 _form.StatusForTest);
+                            Report("虚拟麦占用检测有结论",
+                                _form.CtlForTest.VirtualMic != VirtualMicState.Checking &&
+                                _form.MicWarnVisibleForTest &&
+                                _form.MicWarnForTest.Contains("虚拟麦"),
+                                _form.CtlForTest.VirtualMic + " | " + _form.MicWarnForTest);
+                            Report("虚拟麦未占用时醒目提示选CABLE Output",
+                                _form.CtlForTest.VirtualMic != VirtualMicState.NotOccupied ||
+                                _form.MicWarnForTest.Contains("CABLE Output"),
+                                _form.MicWarnForTest);
                         }
                         Next();
                     }
@@ -236,6 +256,10 @@ namespace LiveCallTranslate
                             bool running = _form.CtlForTest.CurrentMode == Mode.Translate;
                             Report("翻译模式选中态", bt.Selected && running,
                                 "Selected=" + bt.Selected + " | " + _form.StatusForTest);
+                            Report("A/B双路状态都显示",
+                                _form.EngineForTest.Contains("A(我→英)") &&
+                                _form.EngineForTest.Contains("B(对方→中)"),
+                                _form.EngineForTest);
                             _normalWasRunning = running; // 复用标志：需再点停止
                         }
                         Next();
