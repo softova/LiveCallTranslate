@@ -431,6 +431,22 @@ namespace LiveCallTranslate
                                 sub.TextForTest.Contains("Hello") &&
                                 sub.TextForTest.Contains("听起来不错"),
                                 "entries=" + sub.EntryCountForTest);
+                            // v1.2.2 稳定渲染：高频 partial 不重写历史、不闪烁
+                            sub.CommitLiveForTest();
+                            string hist0 = sub.HistoryTextForTest;
+                            for (int i = 0; i < 50; i++)
+                                sub.AddFragment(true, "這是繁體字幕片段" + i + "，", "");
+                            Application.DoEvents();
+                            Report("字幕partial不重写历史",
+                                sub.HistoryTextForTest == hist0 &&
+                                sub.HistoryRewriteCountForTest == 0,
+                                "rewrites=" + sub.HistoryRewriteCountForTest);
+                            sub.CommitLiveForTest();
+                            Report("字幕简体中文无繁体",
+                                sub.HistoryTextForTest.Contains("这是繁体字幕片段") &&
+                                !sub.HistoryTextForTest.Contains("這") &&
+                                !sub.HistoryTextForTest.Contains("體"),
+                                "");
                             int fs = sub.FontSizeForTest;
                             Click("btnFontPlus"); Application.DoEvents();
                             Report("字号A+生效", sub.FontSizeForTest == fs + 2,
