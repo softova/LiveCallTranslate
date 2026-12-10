@@ -47,8 +47,8 @@ namespace LiveCallTranslate
             ".v1beta.GenerativeService.BidiGenerateContent";
 
         private const int InputRate = 16000;
-        private const int PacketSamples16k = 1600;          // 100 ms @ 16 kHz
-        private const int MaxQueuedPackets = 50;            // 5 s of audio
+        private const int PacketSamples16k = 320;           // 20 ms @ 16 kHz（v1.2 延迟优化：原100ms）
+        private const int MaxQueuedPackets = 250;           // 5 s of audio @20ms
         private const int MaxReconnects = 3;
         private const int ConnectTimeoutMs = 15000;
         private const int SetupTimeoutMs = 20000;
@@ -58,7 +58,7 @@ namespace LiveCallTranslate
         // word tails / reverb are not chopped.
         private const float SilencePeak = 0.008f;
         private const float SilenceRms = 0.0015f;
-        private const int HangoverSamples24k = 7200;        // 300 ms @ 24 kHz
+        private const int HangoverSamples24k = 3600;        // 150 ms @ 24 kHz
 
         // Input speech detection for first-audio latency measurement.
         private const float SpeechPeak = 0.02f;
@@ -70,6 +70,11 @@ namespace LiveCallTranslate
 
         private readonly string _apiKey;
         private readonly string _targetLangCode;
+        public readonly bool IsVertex;
+        string EndpointUrl { get { return IsVertex ? VertexWsUrl : WsUrl; } }
+        private const string VertexWsUrl =
+            "wss://us-central1-aiplatform.googleapis.com/ws/google.cloud.aiplatform" +
+            ".v1beta1.LlmBidiService/BidiGenerateContent";
 
         /// <summary>Model id without the "models/" prefix. Read at each
         /// (re)connect, so changing it takes effect on the next reconnect.</summary>
@@ -119,9 +124,14 @@ namespace LiveCallTranslate
         private int _hangoverLeft;                          // receiver thread only
 
         public LiveSession(string apiKey, string targetLangCode)
+            : this(apiKey, targetLangCode, false) { }
+        public LiveSession(string apiKey, string targetLangCode, bool isVertex)
         {
             _apiKey = (apiKey ?? "").Trim();
             _targetLangCode = string.IsNullOrEmpty(targetLangCode) ? "en" : targetLangCode;
+            IsVertex = isVertex;
+            if (isVertex)
+                ModelName = "publishers/google/models/gemini-3.5-live-translate-preview";
         }
 
         public bool IsReady { get { return _ready; } }
@@ -320,7 +330,7 @@ namespace LiveCallTranslate
             bool usedHandle = !string.IsNullOrEmpty(_resumeHandle);
             try
             {
-                await ws.ConnectAsync(new Uri(WsUrl), ct).ConfigureAwait(false);
+                await ws.ConnectAsync(new Uri(EndpointUrl), ct).ConfigureAwait(false);
 
                 string setup = BuildSetupJson(ModelName, _targetLangCode, _resumeHandle);
                 await SendTextAsync(ws, setup, connCts.Token).ConfigureAwait(false);
@@ -627,7 +637,7 @@ namespace LiveCallTranslate
                         await Task.Delay(20, ct).ConfigureAwait(false);
                         continue;
                     }
-                    byte[] packet = Dequeue(100);   // null => send silence
+                    byte[] packet = Dequeue(20);    // null => send silence (20ms pacing)
                     string json = packet == null ? SilencePacketJson : BuildAudioJson(packet);
                     await SendTextAsync(ws, json, ct).ConfigureAwait(false);
                 }
@@ -809,7 +819,9 @@ namespace LiveCallTranslate
         internal static string BuildSetupJson(string model, string targetLang, string handle)
         {
             string m = string.IsNullOrEmpty(model) ? "gemini-4-live-translate" : model.Trim();
-            if (!m.StartsWith("models/", StringComparison.Ordinal)) m = "models/" + m;
+            if (!m.StartsWith("models/", StringComparison.Ordinal) &&
+                !m.StartsWith("projects/", StringComparison.Ordinal) &&
+                !m.StartsWith("publishers/", StringComparison.Ordinal)) m = "models/" + m;
             string resumption = string.IsNullOrEmpty(handle)
                 ? "{}"
                 : "{\"handle\":\"" + EscapeJson(handle) + "\"}";
@@ -904,13 +916,15 @@ namespace LiveCallTranslate
         /// <returns>"ok model=... setup_ms=..." on success, otherwise an error
         /// description. Never contains the API key.</returns>
         public static string TestKey(string apiKey, int timeoutMs)
+        { return TestKey(apiKey, timeoutMs, false); }
+        public static string TestKey(string apiKey, int timeoutMs, bool isVertex)
         {
             if (string.IsNullOrEmpty(apiKey)) return "error: empty api key";
             if (timeoutMs <= 0) timeoutMs = 10000;
             LiveSession.EnsureTls12();
             try
             {
-                Task<string> task = Task.Run(() => ProbeAsync(apiKey, timeoutMs));
+                Task<string> task = Task.Run(() => ProbeAsync(apiKey, timeoutMs, isVertex));
                 // ProbeAsync enforces timeoutMs itself; the extra margin only
                 // guards against a wedged socket stack.
                 if (!task.Wait(timeoutMs + 5000))
@@ -928,7 +942,7 @@ namespace LiveCallTranslate
             }
         }
 
-        private static async Task<string> ProbeAsync(string apiKey, int timeoutMs)
+        private static async Task<string> ProbeAsync(string apiKey, int timeoutMs, bool isVertex)
         {
             var sw = Stopwatch.StartNew();
             using (var ws = new ClientWebSocket())
@@ -937,10 +951,13 @@ namespace LiveCallTranslate
                 try
                 {
                     ws.Options.SetRequestHeader("x-goog-api-key", apiKey);
-                    await ws.ConnectAsync(new Uri(WsUrl), cts.Token).ConfigureAwait(false);
+                    await ws.ConnectAsync(new Uri(isVertex
+                        ? "wss://us-central1-aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1beta1.LlmBidiService/BidiGenerateContent"
+                        : WsUrl), cts.Token).ConfigureAwait(false);
 
                     string setup = LiveSession.BuildSetupJson(
-                        "gemini-4-live-translate", "en", null);
+                        isVertex ? "publishers/google/models/gemini-3.5-live-translate-preview"
+                                 : "gemini-4-live-translate", "en", null);
                     byte[] bytes = Encoding.UTF8.GetBytes(setup);
                     await ws.SendAsync(new ArraySegment<byte>(bytes),
                                        WebSocketMessageType.Text, true, cts.Token)
@@ -990,7 +1007,7 @@ namespace LiveCallTranslate
                                 }
                             }
                             catch { try { ws.Abort(); } catch { } }
-                            return "ok model=gemini-4-live-translate setup_ms=" +
+                            return "ok model=" + (isVertex ? "gemini-3.5-live-translate-preview(Vertex)" : "gemini-4-live-translate") + " setup_ms=" +
                                    sw.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
                         }
 
