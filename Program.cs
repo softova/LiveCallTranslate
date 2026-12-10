@@ -1,4 +1,4 @@
-// 通话同传 LiveCallTranslate v1.1.1
+// 通话同传 LiveCallTranslate v1.2.0
 // 同声传译通话软件：Teams / WhatsApp / Telegram（软件版与网页版）。
 // 正常模式：软件内直通（麦→虚拟麦，对方进程抓声→耳机）
 // 翻译模式：Gemini Live 双会话（A 中→英→虚拟麦，B 对方→中文字幕+语音→耳机）
@@ -17,14 +17,14 @@ using System.Reflection;
 [assembly: AssemblyTitle("通话同传 LiveCallTranslate")]
 [assembly: AssemblyProduct("LiveCallTranslate")]
 [assembly: AssemblyDescription("Simultaneous interpretation for Teams/WhatsApp/Telegram calls")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace LiveCallTranslate
 {
     static class Program
     {
-        public const string Version = "1.1.1";
+        public const string Version = "1.2.0";
         public const string AppName = "通话同传";
         public const string UpdateUrl = "https://github.com/softova/LiveCallTranslate/releases";
 
@@ -48,6 +48,12 @@ namespace LiveCallTranslate
 
             // 控制台子系统编译（命令行验收 stdin/stdout 直通）；界面模式隐藏控制台
             if (args.Length == 0) { try { FreeConsole(); } catch { } }
+            if (args.Length > 0 && args[0] == "--test-updater-logic")
+                return Acceptance.TestUpdaterLogic();
+            if (args.Length > 0 && args[0] == "--test-assistant")
+                return Acceptance.TestAssistant(args);
+            if (args.Length > 0 && args[0] == "--test-mute-logic")
+                return Acceptance.TestMuteLogic();
             if (args.Length > 0 && args[0] == "--selftest")
                 return SelfTest.RunConsole();
             if (args.Length > 0 && args[0] == "--paint-test")
@@ -363,10 +369,73 @@ namespace LiveCallTranslate
             return VirtualMicState.NotOccupied;
         }
 
+        // 扬声器路线：优先无 Voicemeeter 路线（闲置虚拟端点如 CABLE In 16ch，
+        // 原声只进抓声不漏出、不用多装软件）；有 Voicemeeter 也可选 AUX 路线。
+        public static string RecommendedSpeaker(out bool noVoicemeeter)
+        {
+            noVoicemeeter = true;
+            try
+            {
+                string aux = null;
+                foreach (var e in AudioDevices.ListEndpoints(true))
+                {
+                    string n = e.Name ?? "";
+                    if (n.IndexOf("CABLE In 16ch", StringComparison.OrdinalIgnoreCase) >= 0)
+                        return n;
+                    if (n.IndexOf("Voicemeeter AUX", StringComparison.OrdinalIgnoreCase) >= 0)
+                        aux = n;
+                }
+                if (aux != null) { noVoicemeeter = false; return aux; }
+            }
+            catch { }
+            return "CABLE In 16ch（无此端点时选 Voicemeeter AUX Input）";
+        }
+
+        public static bool HasVoicemeeter()
+        {
+            try
+            {
+                foreach (var e in AudioDevices.ListEndpoints(true))
+                    if ((e.Name ?? "").IndexOf("Voicemeeter",
+                        StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            }
+            catch { }
+            return false;
+        }
+        public static int RecommendedRoute() { return HasVoicemeeter() ? 1 : 2; }
+        public static int EffectiveRoute(AppSettings s)
+        {
+            return (s != null && (s.RouteMode == 1 || s.RouteMode == 2))
+                ? s.RouteMode : RecommendedRoute();
+        }
+        public static string SpeakerForRoute(int route)
+        {
+            try
+            {
+                foreach (var e in AudioDevices.ListEndpoints(true))
+                {
+                    string n = e.Name ?? "";
+                    if (route == 1 && n.IndexOf("Voicemeeter AUX",
+                        StringComparison.OrdinalIgnoreCase) >= 0) return n;
+                    if (route == 2 && n.IndexOf("CABLE In 16ch",
+                        StringComparison.OrdinalIgnoreCase) >= 0) return n;
+                }
+            }
+            catch { }
+            return route == 1 ? "Voicemeeter AUX Input" : "CABLE In 16ch";
+        }
+
         public static string StepsText()
         {
-            return "网页版 WhatsApp：通话中点 ⋯/设置 → 麦克风 → 选 CABLE Output；" +
-                   "Teams/WhatsApp/Telegram 客户端：设置 → 设备/音频 → 麦克风 → 选 CABLE Output。选好后这里会自动变绿。";
+            int route = EffectiveRoute(SettingsStore.Load());
+            bool noVm = route == 2; string spk = SpeakerForRoute(route);
+            return "【模式" + (route == 1 ? "一" : "二") + "】网页版 WhatsApp：通话中点 ⋯/设置 → 麦克风选 CABLE Output、扬声器选 " + spk + "；" +
+                   "Teams/WhatsApp/Telegram 客户端：设置 → 设备/音频 → 麦克风选 CABLE Output、扬声器选 " + spk + "。" +
+                   "扬声器不要选耳机/外放（如 Realtek），否则原声直出叠声。" +
+                   (noVm
+                       ? "本机推荐无 Voicemeeter 路线：扬声器选闲置虚拟端点，原声只进翻译不漏出，不用装 Voicemeeter。"
+                       : "选 AUX 后还须在 Voicemeeter 把 AUX/对方声音那路的 A1 关掉，否则原声经 Voicemeeter 直达扬声器漏出。") +
+                   "选好后这里会自动变绿。";
         }
 
         public static string StateText(VirtualMicState st, string label, Mode mode)
@@ -481,6 +550,23 @@ namespace LiveCallTranslate
         }
     }
 
+    static class Langs
+    {
+        public static readonly string[][] All = {
+            new[]{"zh","中文"}, new[]{"en","英语"}, new[]{"fr","法语"},
+            new[]{"it","意大利语"}, new[]{"es","西班牙语"}, new[]{"de","德语"},
+            new[]{"ja","日语"}, new[]{"ko","韩语"}, new[]{"ru","俄语"},
+            new[]{"pt","葡萄牙语"}, new[]{"ar","阿拉伯语"}, new[]{"hi","印地语"},
+            new[]{"vi","越南语"}, new[]{"th","泰语"},
+        };
+        public static string Name(string code)
+        {
+            if (code == "auto") return "自动检测";
+            foreach (var l in All) if (l[0] == code) return l[1];
+            return code ?? "";
+        }
+    }
+
     // ---------------- 控制器：模式管线 ----------------
     class Controller : IDisposable
     {
@@ -494,7 +580,7 @@ namespace LiveCallTranslate
         public VirtualMicState VirtualMic = VirtualMicState.Checking;
         public string VirtualMicText = "";
         public double MicLevel, PeerLevel;
-        public event Action<string, string> Subtitle; // (original, translated)
+        public event Action<bool, string, string> Subtitle; // (isMine, origFrag, transFrag) 双向聊天式字幕
         public event Action<string> StatusChanged;
 
         AppSettings _s;
@@ -506,6 +592,10 @@ namespace LiveCallTranslate
         bool _peerFellBack;
         DateTime _lastAudioToCableUtc = DateTime.MinValue;
         string _myOrig = "", _myTrans = "", _peerOrig = "", _peerTrans = "";
+        string _thinkBuf = "";
+        DateTime _thinkLastUtc = DateTime.MinValue;
+        bool _thinkBusy;
+        public string ThinkState = "";
         VirtualMicState _vmicPending = VirtualMicState.Checking;
         int _vmicPendingCount;
         DateTime _micActiveUntilUtc = DateTime.MinValue;
@@ -595,14 +685,14 @@ namespace LiveCallTranslate
                     "未找到虚拟麦 CABLE Input（VB-CABLE 驱动未安装），点「一键修复」自动从官方下载安装");
             }
             _cable = RenderStream.ForEndpoint(cable.Id);
-            _cable.Gain = _s.MyVoiceOn ? _s.MyVoiceVol / 100.0 : 0;
+            _cable.Gain = CableGain(_s); // 静音不掐已排队英文
             _cable.Start();
 
             string earId = EarId();
             if (earId != null)
             {
                 _ear = RenderStream.ForEndpoint(earId);
-                _ear.Gain = _s.PeerVoiceOn ? _s.PeerVoiceVol / 100.0 : 0;
+                _ear.Gain = EarGain(_s); // 关对方声音不掐已排队中文
                 _ear.Start();
             }
 
@@ -644,8 +734,10 @@ namespace LiveCallTranslate
                     throw Fail(FailureKind.KeyMissing, "未填谷歌 API Key，请在设置里填入（本机加密保存）");
                 StateA = "连接中"; StateB = "连接中";
                 ComposeEngineState();
-                _liveA = new LiveSession(key, "en");
-                _liveB = new LiveSession(key, "zh");
+                bool vertex = _s.KeyType == "Vertex";
+                string peerTarget = _s.PeerLang == "auto" ? "en" : _s.PeerLang;
+                _liveA = new LiveSession(key, peerTarget, vertex);
+                _liveB = new LiveSession(key, _s.MyLang, vertex);
                 WireLive(_liveA, true);
                 WireLive(_liveB, false);
                 _liveA.Start(); _liveB.Start();
@@ -665,7 +757,7 @@ namespace LiveCallTranslate
                         if (feed && _liveB != null) _liveB.SendAudio48k(frames);
                     };
                 _mic.Start();
-                SetStatus(ModeLogic.CurrentLine(Mode.Translate, false, null) + "｜中文→英文发过去，对方→中文字幕+语音");
+                SetStatus(ModeLogic.CurrentLine(Mode.Translate, false, null) + "｜" + Langs.Name(_s.MyLang) + "→" + Langs.Name(_s.PeerLang) + "发过去，对方→" + Langs.Name(_s.MyLang) + "字幕+语音");
             }
 
             // 看门狗：直通与AI解耦，流死了自动重建，AI挂了正常模式不断声
@@ -699,15 +791,21 @@ namespace LiveCallTranslate
             };
             s.InputTranscript += t =>
             {
+                if (isA && _s.ThinkMode)
+                {
+                    _thinkBuf += t;
+                    _thinkLastUtc = DateTime.UtcNow;
+                }
                 if (isA) _myOrig = TrimLine(_myOrig + t);
                 else _peerOrig = TrimLine(_peerOrig + t);
-                EmitSubtitle();
+                var h = Subtitle; if (h != null) h(isA, t, "");
             };
             s.OutputTranscript += t =>
             {
+                if (isA && _s.ThinkMode) return; // 思考路不显示直译
                 if (isA) _myTrans = TrimLine(_myTrans + t);
                 else _peerTrans = TrimLine(_peerTrans + t);
-                EmitSubtitle();
+                var h = Subtitle; if (h != null) h(isA, "", t);
             };
             s.Audio24k += audio =>
             {
@@ -715,10 +813,11 @@ namespace LiveCallTranslate
                 a48 = AudioUtil.NormalizeLoudness(a48, 0.89); // -1dBFS限幅
                 if (isA)
                 {
+                    if (_s.ThinkMode) return; // 思考路抑制直译音频，只播助手回答
                     // 句首舒适噪声防通话软件降噪吞首字
                     if ((DateTime.UtcNow - _lastAudioToCableUtc).TotalSeconds > 1.0)
                     {
-                        var noise = AudioUtil.ComfortNoise(120, 48000);
+                        var noise = AudioUtil.ComfortNoise(60, 48000);
                         var merged = new float[noise.Length + a48.Length];
                         Array.Copy(noise, merged, noise.Length);
                         Array.Copy(a48, 0, merged, noise.Length, a48.Length);
@@ -736,19 +835,20 @@ namespace LiveCallTranslate
 
         static string TrimLine(string s)
         {
-            if (s.Length > 120) s = s.Substring(s.Length - 120);
+            if (s.Length > 500) s = s.Substring(s.Length - 500);
             return s;
         }
         void ComposeEngineState()
         {
-            EngineState = "Gemini Live A(我→英) " + StateA + " · B(对方→中) " + StateB;
-        }
-        void EmitSubtitle()
-        {
-            string orig, trans;
-            SubtitleLogic.Display(_myOrig, _myTrans, _peerOrig, _peerTrans,
-                out orig, out trans);
-            var h = Subtitle; if (h != null) h(orig, trans);
+            string lat = "";
+            if (_liveA != null && _liveA.LastFirstAudioMs > 0)
+                lat += " · A首音" + _liveA.LastFirstAudioMs.ToString("F0") + "ms";
+            if (_liveB != null && _liveB.LastFirstAudioMs > 0)
+                lat += " · B首音" + _liveB.LastFirstAudioMs.ToString("F0") + "ms";
+            EngineState = (_s.ThinkMode ? "【思考模式开】" : "") +
+                (_s.KeyType == "Vertex" ? "Vertex Live" : "Gemini Live") +
+                " A(我→" + Langs.Name(_s.PeerLang) + ") " + StateA +
+                " · B(对方→" + Langs.Name(_s.MyLang) + ") " + StateB + lat;
         }
 
         void StartPeerCaptureLocked()
@@ -806,12 +906,55 @@ namespace LiveCallTranslate
             }
         }
 
+        void ThinkTickLocked()
+        {
+            if (!_s.ThinkMode || CurrentMode != Mode.Translate || _thinkBusy) return;
+            string q = _thinkBuf.Trim();
+            if (q.Length < 2) return;
+            bool ended = q.EndsWith("。") || q.EndsWith("？") || q.EndsWith("！") ||
+                         q.EndsWith("?") || q.EndsWith("!");
+            if (!ended && (DateTime.UtcNow - _thinkLastUtc).TotalSeconds < 1.2) return;
+            _thinkBuf = "";
+            _thinkBusy = true;
+            ThinkState = "思考中…";
+            var h0 = StatusChanged; if (h0 != null) h0(StatusText);
+            string key = SettingsStore.GetApiKey(_s);
+            bool vertex = _s.KeyType == "Vertex";
+            string peerName = Langs.Name(_s.PeerLang == "auto" ? "en" : _s.PeerLang);
+            string myName = Langs.Name(_s.MyLang);
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var r = AssistantClient.Ask(key, vertex, q, peerName, myName);
+                lock (_lock)
+                {
+                    _thinkBusy = false;
+                    if (!string.IsNullOrEmpty(r.Error) || r.Audio48k == null)
+                    {
+                        ThinkState = "思考失败：" + r.Error;
+                        var hs = Subtitle;
+                        if (hs != null) hs(true, "【助手】" + q, "思考失败：" + r.Error);
+                    }
+                    else
+                    {
+                        ThinkState = "助手已回答";
+                        var hs = Subtitle;
+                        if (hs != null) hs(true, "【助手】" + q, r.Text);
+                        if (_cable != null)
+                            _cable.Write(AudioUtil.NormalizeLoudness(r.Audio48k, 0.89));
+                    }
+                    var h = StatusChanged; if (h != null) h(StatusText);
+                }
+            });
+        }
+
         void WatchdogTick()
         {
             lock (_lock)
             {
                 if (CurrentMode == Mode.Off) return;
                 try { CheckVirtualMicLocked(); } catch { }
+                try { if (CurrentMode == Mode.Translate) ComposeEngineState(); } catch { }
+                try { ThinkTickLocked(); } catch { }
                 try
                 {
                     // INCLUDE 全零检测：8秒样本全零则降级 EXCLUDE 并明示
@@ -856,10 +999,26 @@ namespace LiveCallTranslate
             MicLevel = PeerLevel = 0;
         }
 
+        // 静音语义：开关只停采集/新喂入，增益永不归零，
+        // 已排队/正在播放的合成音必须播完送达（用户真测：关麦掐断翻译）。
+        public static double CableGain(AppSettings s) { return s.MyVoiceVol / 100.0; }
+        public static double EarGain(AppSettings s) { return s.PeerVoiceVol / 100.0; }
+        public string MuteHint
+        {
+            get
+            {
+                if (CurrentMode == Mode.Translate && !_s.MyVoiceOn)
+                    return "已静音，正在播完上一句（不采集新语音，已排队英文会送达）。不要在 WhatsApp 里静音，会掐断虚拟麦发送；静音用本软件开关。";
+                if (CurrentMode != Mode.Off && !_s.MyVoiceOn)
+                    return "已静音（不采集新语音，已排队声音会播完）。不要在通话软件里静音，静音用本软件开关。";
+                return "";
+            }
+        }
         public void ApplyVolumes()
         {
-            if (_cable != null) _cable.Gain = _s.MyVoiceOn ? _s.MyVoiceVol / 100.0 : 0;
-            if (_ear != null) _ear.Gain = _s.PeerVoiceOn ? _s.PeerVoiceVol / 100.0 : 0;
+            if (_cable != null) _cable.Gain = CableGain(_s);
+            if (_ear != null) _ear.Gain = EarGain(_s);
+            var h = StatusChanged; if (h != null) h(StatusText);
         }
 
         public void Dispose() { lock (_lock) StopAllLocked(); }
@@ -884,7 +1043,15 @@ namespace LiveCallTranslate
                     ? "未启动模式，不检测" : ctl.VirtualMicText));
             }
             sb.AppendLine("提示: Teams 噪声抑制建议调低/关；通话时关其他出声标签页防混音；戴耳机防回音。");
-            sb.AppendLine("通话软件里麦克风选 CABLE Output（只选一次）。");
+            int route = VirtualMicLogic.EffectiveRoute(s);
+            bool noVm = route == 2; string spk = VirtualMicLogic.SpeakerForRoute(route);
+            sb.AppendLine("路线模式" + (route == 1 ? "一（有 Voicemeeter）" : "二（无 Voicemeeter）") +
+                (s.RouteMode == 0 ? "，自动推荐" : "，手动选择") + "。");
+            sb.AppendLine("通话软件设置（只选一次）：麦克风 = CABLE Output；扬声器 = " + spk + "。");
+            sb.AppendLine("扬声器不要选耳机/外放（如 Realtek Speaker），否则对方英文原声直出、与中文播报叠声。");
+            sb.AppendLine(noVm
+                ? "推荐无 Voicemeeter 路线：扬声器选闲置虚拟端点（如 CABLE In 16ch），原声只进抓声/翻译不漏出，不用装 Voicemeeter。"
+                : "本机走 Voicemeeter AUX 路线：须在 Voicemeeter 把 AUX/对方声音那路的 A1 关掉，否则原声直达扬声器漏出；也可改选 CABLE In 16ch 走无 Voicemeeter 路线。");
             return sb.ToString();
         }
         static string Names(List<EndpointInfo> list)
@@ -955,6 +1122,80 @@ namespace LiveCallTranslate
             return ok ? 0 : 1;
         }
 
+        public static int TestUpdaterLogic()
+        {
+            bool cmp = Updater.CompareVersion("1.2.0", "1.1.0") > 0 &&
+                       Updater.CompareVersion("v1.2.0", "1.2.0") == 0 &&
+                       Updater.CompareVersion("1.2.0", "1.10.0") < 0;
+            byte[] data = System.Text.Encoding.UTF8.GetBytes("hello-update");
+            string good = Updater.Sha256Hex(data);
+            bool verify = Updater.VerifySha256(data, good + "  LiveCallTranslate.exe") &&
+                          !Updater.VerifySha256(data, new string('0', 64)) &&
+                          !Updater.VerifySha256(data, "");
+            Console.WriteLine("UPDATER-LOGIC compare=" + cmp + " verify=" + verify +
+                " (校验失败不替换由 DownloadAndApply 先校验后替换保证)");
+            bool ok = cmp && verify;
+            Console.WriteLine(ok ? "TEST-UPDATER-LOGIC PASS" : "TEST-UPDATER-LOGIC FAIL");
+            return ok ? 0 : 1;
+        }
+
+        // 思考路验收：--test-assistant --key-file key.tmp [--vertex] "问题"
+        public static int TestAssistant(string[] args)
+        {
+            string keyFile = null; bool vertex = false; string q = "查一下今天天气，告诉对方";
+            for (int i = 1; i < args.Length; i++)
+            {
+                if (args[i] == "--key-file" && i + 1 < args.Length) keyFile = args[++i];
+                else if (args[i] == "--vertex") vertex = true;
+                else q = args[i];
+            }
+            string key = File.ReadAllText(keyFile).Trim();
+            try { File.Delete(keyFile); } catch { }
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var r = AssistantClient.Ask(key, vertex, q, "英语", "中文");
+            sw.Stop();
+            Console.WriteLine("ASSISTANT q=" + q);
+            Console.WriteLine("ASSISTANT answer=" + r.Text);
+            Console.WriteLine("ASSISTANT audioSec=" +
+                (r.Audio48k != null ? (r.Audio48k.Length / 48000.0).ToString("F2") : "0") +
+                " elapsedMs=" + sw.ElapsedMilliseconds + " err=" + r.Error);
+            bool ok = r.Text.Length > 0 && r.Audio48k != null && r.Audio48k.Length > 24000;
+            Console.WriteLine(ok ? "TEST-ASSISTANT PASS" : "TEST-ASSISTANT FAIL");
+            return ok ? 0 : 1;
+        }
+
+        // 静音不掐断验收：播放中关开关，队列必须播完（增益不归零）
+        public static int TestMuteLogic()
+        {
+            var s = new AppSettings { MyVoiceOn = false, PeerVoiceOn = false,
+                MyVoiceVol = 80, PeerVoiceVol = 75 };
+            bool gainOk = Controller.CableGain(s) == 0.8 &&
+                          Controller.EarGain(s) == 0.75;
+            Console.WriteLine("MUTE-LOGIC gain cable=" + Controller.CableGain(s) +
+                " ear=" + Controller.EarGain(s) + (gainOk ? " PASS" : " FAIL"));
+            var cableIn = AudioDevices.FindCableInput();
+            if (cableIn == null) { Console.WriteLine("TEST-MUTE-LOGIC FAIL: 无 CABLE"); return 2; }
+            var render = RenderStream.ForEndpoint(cableIn.Id);
+            render.Gain = Controller.CableGain(s); // 已静音状态下增益仍为音量值
+            render.Start();
+            var tone = new float[48000]; // 1 秒
+            for (int i = 0; i < tone.Length; i++)
+                tone[i] = (float)(0.3 * Math.Sin(2 * Math.PI * 440 * i / 48000.0));
+            render.Write(tone);
+            int queued0 = render.QueuedMs;
+            // 模拟播放中关开关：ApplyVolumes 等效动作（增益不变）
+            render.Gain = Controller.CableGain(s);
+            for (int i = 0; i < 30 && render.QueuedMs > 50; i++) Thread.Sleep(100);
+            int queued1 = render.QueuedMs;
+            render.Dispose();
+            bool drainOk = queued0 > 500 && queued1 <= 50;
+            Console.WriteLine("MUTE-LOGIC queue " + queued0 + "ms -> " + queued1 +
+                "ms" + (drainOk ? " PASS" : " FAIL"));
+            bool ok = gainOk && drainOk;
+            Console.WriteLine(ok ? "TEST-MUTE-LOGIC PASS" : "TEST-MUTE-LOGIC FAIL");
+            return ok ? 0 : 1;
+        }
+
         // 翻译验收：--test-translate <zh.wav> <en.wav> --key-stdin
         // Key 经 stdin 第一行传入（不进命令行/日志/文件）；wav 为 PCM16 单声道任意采样率。
         // A路: zh.wav -> Live(en) -> 字幕事件 + 英文音频渲染到 CABLE 并从 CABLE Output 验收到
@@ -1014,15 +1255,16 @@ namespace LiveCallTranslate
                 Console.WriteLine("TEST-TRANSLATE FAIL: wav 读取失败");
                 return 2;
             }
-            bool okA = RunLivePath("A zh->en", key, "en", zh, true);
-            bool okB = RunLivePath("B en->zh", key, "zh", en, false);
+            bool vertex = Array.IndexOf(args, "--vertex") >= 0;
+            bool okA = RunLivePath("A zh->en", key, "en", zh, true, vertex);
+            bool okB = RunLivePath("B en->zh", key, "zh", en, false, vertex);
             Console.WriteLine(okA && okB ? "TEST-TRANSLATE PASS" : "TEST-TRANSLATE FAIL");
             return okA && okB ? 0 : 1;
         }
 
-        static bool RunLivePath(string label, string key, string target, float[] input48k, bool renderToCable)
+        static bool RunLivePath(string label, string key, string target, float[] input48k, bool renderToCable, bool vertex = false)
         {
-            var live = new LiveSession(key, target);
+            var live = new LiveSession(key, target, vertex);
             var inTx = new StringBuilder(); var outTx = new StringBuilder();
             long audioSamples = 0; double audioPeak = 0;
             string error = null;
@@ -1078,13 +1320,16 @@ namespace LiveCallTranslate
             Console.WriteLine(label + " stage: ready, feeding audio"); Console.Out.Flush();
             sw.Restart();
             // 实时节奏喂入（100ms 包）
-            for (int off = 0; off < input48k.Length; off += 4800)
+            for (int off = 0; off < input48k.Length; off += 960)
             {
-                int n = Math.Min(4800, input48k.Length - off);
+                int n = Math.Min(960, input48k.Length - off);
                 var chunk = new float[n];
                 Array.Copy(input48k, off, chunk, 0, n);
                 live.SendAudio48k(chunk);
-                Thread.Sleep(100);
+                // 按墙钟节拍喂入（Sleep 粒度粗会把延迟测虚高）
+                double dueMs = (off + n) * 1000.0 / 48000.0;
+                int wait = (int)(dueMs - sw.Elapsed.TotalMilliseconds);
+                if (wait > 1) Thread.Sleep(wait);
             }
             double speechEndMs = sw.Elapsed.TotalMilliseconds;
             // 等译音收尾（最多15秒，静音流由会话内部保活）
