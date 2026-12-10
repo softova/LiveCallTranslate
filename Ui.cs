@@ -1,4 +1,4 @@
-// 通话同传 LiveCallTranslate v1.1.0 界面层
+// 通话同传 LiveCallTranslate v1.1.1 界面层
 // 设计：深青→蓝渐变 + 橙色点缀，与 Logo 统一；字大按钮大，高缩放不截断。
 using System;
 using System.Diagnostics;
@@ -279,7 +279,7 @@ namespace LiveCallTranslate
         AppSettings _s;
         Controller _ctl;
         ModeCard _btnNormal, _btnTranslate;
-        Label _status, _engine;
+        Label _status, _engine, _micWarn;
         RoundedPanel _statusCard;
         Button _btnRepair;
         HealthReport _health;
@@ -289,6 +289,9 @@ namespace LiveCallTranslate
         // 验收访问器（--ui-test 真实点击后断言状态）
         internal Controller CtlForTest { get { return _ctl; } }
         internal string StatusForTest { get { return _status.Text; } }
+        internal string MicWarnForTest { get { return _micWarn.Text; } }
+        internal bool MicWarnVisibleForTest { get { return _micWarn.Visible; } }
+        internal string EngineForTest { get { return _engine.Text; } }
         internal bool RepairVisibleForTest { get { return _btnRepair.Visible; } }
         internal bool SubtitleOpenForTest { get { return _subtitle != null && !_subtitle.IsDisposed; } }
         LevelBar _micBar, _peerBar;
@@ -400,6 +403,14 @@ namespace LiveCallTranslate
                 Font = new Font(Theme.FontName, 10f), BackColor = Color.Transparent,
                 Margin = new Padding(0, 4, 0, 0)
             };
+            _micWarn = new Label
+            {
+                Text = "", AutoSize = true, Visible = false,
+                MaximumSize = new Size(560, 0),
+                ForeColor = Theme.RedText,
+                Font = new Font(Theme.FontName, 10.5f, FontStyle.Bold),
+                BackColor = Color.Transparent, Margin = new Padding(0, 6, 0, 0)
+            };
             _btnRepair = new Button
             {
                 Name = "btnRepair",
@@ -413,6 +424,7 @@ namespace LiveCallTranslate
             _btnRepair.Click += (o, e) => OpenRepair();
             statusFlow.Controls.Add(_status);
             statusFlow.Controls.Add(_engine);
+            statusFlow.Controls.Add(_micWarn);
             statusFlow.Controls.Add(_btnRepair);
             statusCard.Controls.Add(statusFlow);
             body.Controls.Add(statusCard, 0, 1);
@@ -626,13 +638,29 @@ namespace LiveCallTranslate
         {
             _status.Text = _ctl.StatusText;
             _engine.Text = "引擎：" + _ctl.EngineState + "　抓声：" + _ctl.CaptureMethod;
-            // 状态卡语义色：运行中绿 / 失败红 / 待修复黄 / 未启动且就绪绿
+            // 虚拟麦占用：运行中常驻显示，占用绿/未占用红/检测中黄
+            bool micShow = _ctl.CurrentMode != Mode.Off &&
+                           !string.IsNullOrEmpty(_ctl.VirtualMicText);
+            _micWarn.Visible = micShow;
+            if (micShow)
+            {
+                _micWarn.Text = _ctl.VirtualMicText;
+                _micWarn.ForeColor =
+                    _ctl.VirtualMic == VirtualMicState.Occupied ? Theme.GreenText :
+                    _ctl.VirtualMic == VirtualMicState.NotOccupied ? Theme.RedText :
+                    Theme.YellowText;
+            }
+            // 状态卡语义色：失败红 / 虚拟麦未占用红 / 检测中黄 / 运行中绿
             Color bg, border, text;
             bool failed = _ctl.LastFailure != FailureKind.None;
             bool needsFix = failed || (_health != null && _health.NeedsRepair &&
                                        _ctl.CurrentMode == Mode.Off);
-            if (failed)
+            if (failed || (_ctl.CurrentMode != Mode.Off &&
+                           _ctl.VirtualMic == VirtualMicState.NotOccupied))
             { bg = Theme.RedBg; border = Theme.RedBorder; text = Theme.RedText; }
+            else if (_ctl.CurrentMode != Mode.Off &&
+                     _ctl.VirtualMic != VirtualMicState.Occupied)
+            { bg = Theme.YellowBg; border = Theme.YellowBorder; text = Theme.YellowText; }
             else if (_ctl.CurrentMode != Mode.Off)
             { bg = Theme.GreenBg; border = Theme.GreenBorder; text = Theme.GreenText; }
             else if (_health != null && _health.Overall == HealthLevel.Fail)
