@@ -98,6 +98,13 @@ namespace LiveCallTranslate
                             info.ShaUrl = url.ToString();
                     }
                 }
+                // Release 无附件时回退仓库 main 分支文件（同样 SHA256 校验）
+                if (string.IsNullOrEmpty(info.ExeUrl))
+                    info.ExeUrl = "https://raw.githubusercontent.com/softova/" +
+                                  "LiveCallTranslate/main/LiveCallTranslate.exe";
+                if (string.IsNullOrEmpty(info.ShaUrl))
+                    info.ShaUrl = "https://raw.githubusercontent.com/softova/" +
+                                  "LiveCallTranslate/main/sha256.txt";
             }
             catch (Exception ex) { info.Error = Redact.Clean(ex.Message); }
             return info;
