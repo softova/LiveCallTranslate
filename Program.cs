@@ -1,4 +1,4 @@
-// 通话同传 LiveCallTranslate v1.1.0
+// 通话同传 LiveCallTranslate v1.1.1
 // 同声传译通话软件：Teams / WhatsApp / Telegram（软件版与网页版）。
 // 正常模式：软件内直通（麦→虚拟麦，对方进程抓声→耳机）
 // 翻译模式：Gemini Live 双会话（A 中→英→虚拟麦，B 对方→中文字幕+语音→耳机）
@@ -17,14 +17,14 @@ using System.Reflection;
 [assembly: AssemblyTitle("通话同传 LiveCallTranslate")]
 [assembly: AssemblyProduct("LiveCallTranslate")]
 [assembly: AssemblyDescription("Simultaneous interpretation for Teams/WhatsApp/Telegram calls")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
 
 namespace LiveCallTranslate
 {
     static class Program
     {
-        public const string Version = "1.1.0";
+        public const string Version = "1.1.1";
         public const string AppName = "通话同传";
         public const string UpdateUrl = "https://github.com/softova/LiveCallTranslate/releases";
 
@@ -120,6 +120,8 @@ namespace LiveCallTranslate
             }
             if (args.Length > 0 && args[0] == "--test-mode-logic")
                 return ModeLogic.RunSelfTest();
+            if (args.Length > 0 && args[0] == "--test-vmic-logic")
+                return VirtualMicLogic.RunSelfTest();
             if (args.Length > 0 && args[0] == "--test-repair")
             {
                 // 一键修复全流程（已装机走复查通过路径；缺失才真安装）
@@ -317,6 +319,168 @@ namespace LiveCallTranslate
         }
     }
 
+
+    // ---------------- 虚拟麦占用判定（纯逻辑，可单测） ----------------
+    enum VirtualMicState { Checking, Occupied, NotOccupied, SelectedInactive, Unknown }
+
+    static class VirtualMicLogic
+    {
+        // 通话进程名（小写） -> 显示名
+        static readonly Dictionary<string, string> CallProcs =
+            new Dictionary<string, string>
+            {
+                { "chrome", "Chrome" }, { "msedge", "Edge" },
+                { "ms-teams", "Teams" }, { "teams", "Teams" },
+                { "whatsapp", "WhatsApp" }, { "whatsapp.root", "WhatsApp" },
+                { "telegram", "Telegram" },
+            };
+
+        // sessions=null 表示检测失败 -> Unknown，绝不猜。
+        // 只有通话进程的 active 会话才算占用（英文真能送达）；
+        // 通话进程只有 inactive 会话 = 已选但未采集（静音/未接通）。
+        // 本软件自身与非通话进程的会话不算占用。
+        public static VirtualMicState Evaluate(List<CaptureSessionInfo> sessions,
+            int ownPid, out string occupantLabel)
+        {
+            occupantLabel = "";
+            if (sessions == null) return VirtualMicState.Unknown;
+            string inactiveLabel = null;
+            foreach (var s in sessions)
+            {
+                if (s == null || s.Pid == ownPid || s.Pid == 0) continue;
+                if (string.IsNullOrEmpty(s.ProcessName)) continue;
+                string label;
+                if (!CallProcs.TryGetValue(s.ProcessName.ToLowerInvariant(), out label))
+                    continue;
+                if (s.State == 1) { occupantLabel = label; return VirtualMicState.Occupied; }
+                if (s.State == 0 && inactiveLabel == null) inactiveLabel = label;
+            }
+            if (inactiveLabel != null)
+            {
+                occupantLabel = inactiveLabel;
+                return VirtualMicState.SelectedInactive;
+            }
+            return VirtualMicState.NotOccupied;
+        }
+
+        public static string StepsText()
+        {
+            return "网页版 WhatsApp：通话中点 ⋯/设置 → 麦克风 → 选 CABLE Output；" +
+                   "Teams/WhatsApp/Telegram 客户端：设置 → 设备/音频 → 麦克风 → 选 CABLE Output。选好后这里会自动变绿。";
+        }
+
+        public static string StateText(VirtualMicState st, string label, Mode mode)
+        {
+            switch (st)
+            {
+                case VirtualMicState.Occupied:
+                    return "✓ 虚拟麦已被 " + label + " 占用，" +
+                        (mode == Mode.Translate ? "英文可送达" : "你的声音可送达");
+                case VirtualMicState.SelectedInactive:
+                    return "⚠ " + label + " 已选 CABLE Output 但未在采集（可能已静音或未接通），取消静音/接通后应变绿";
+                case VirtualMicState.NotOccupied:
+                    return "⚠ " + (mode == Mode.Translate
+                        ? "对方收不到英文：通话软件麦克风还没选 CABLE Output。"
+                        : "对方听不到你：通话软件麦克风还没选 CABLE Output。") + StepsText();
+                case VirtualMicState.Unknown:
+                    return "⚠ 虚拟麦占用检测失败，无法确认对方能否收到；请确认通话软件麦克风已选 CABLE Output";
+                default:
+                    return "虚拟麦占用检测中…（确认通话软件麦克风是否已选 CABLE Output）";
+            }
+        }
+
+        public static int RunSelfTest()
+        {
+            int own = 4242;
+            var cases = new List<Tuple<string, List<CaptureSessionInfo>, VirtualMicState, string>>();
+            cases.Add(Tuple.Create("chrome-active",
+                new List<CaptureSessionInfo> { new CaptureSessionInfo { Pid = 100, ProcessName = "chrome", State = 1 } },
+                VirtualMicState.Occupied, "Chrome"));
+            cases.Add(Tuple.Create("empty",
+                new List<CaptureSessionInfo>(),
+                VirtualMicState.NotOccupied, ""));
+            cases.Add(Tuple.Create("only-own",
+                new List<CaptureSessionInfo> { new CaptureSessionInfo { Pid = own, ProcessName = "LiveCallTranslate", State = 1 } },
+                VirtualMicState.NotOccupied, ""));
+            cases.Add(Tuple.Create("non-call-active",
+                new List<CaptureSessionInfo> { new CaptureSessionInfo { Pid = 200, ProcessName = "obs64", State = 1 } },
+                VirtualMicState.NotOccupied, ""));
+            cases.Add(Tuple.Create("whatsapp-inactive",
+                new List<CaptureSessionInfo> { new CaptureSessionInfo { Pid = 300, ProcessName = "WhatsApp.Root", State = 0 } },
+                VirtualMicState.SelectedInactive, "WhatsApp"));
+            cases.Add(Tuple.Create("teams-expired-only",
+                new List<CaptureSessionInfo> { new CaptureSessionInfo { Pid = 400, ProcessName = "ms-teams", State = 2 } },
+                VirtualMicState.NotOccupied, ""));
+            cases.Add(Tuple.Create("null-failed", (List<CaptureSessionInfo>)null,
+                VirtualMicState.Unknown, ""));
+            cases.Add(Tuple.Create("inactive-plus-active",
+                new List<CaptureSessionInfo> {
+                    new CaptureSessionInfo { Pid = 500, ProcessName = "chrome", State = 0 },
+                    new CaptureSessionInfo { Pid = 501, ProcessName = "Telegram", State = 1 } },
+                VirtualMicState.Occupied, "Telegram"));
+            bool ok = true;
+            foreach (var c in cases)
+            {
+                string label;
+                var got = Evaluate(c.Item2, own, out label);
+                bool pass = got == c.Item3 && label == c.Item4;
+                ok = ok && pass;
+                Console.WriteLine("VMIC-LOGIC " + c.Item1 + " -> " + got + "/" + label +
+                    " expect " + c.Item3 + "/" + c.Item4 + (pass ? " PASS" : " FAIL"));
+            }
+            // 字幕方向 + 自声门控逻辑一并自测
+            ok = SubtitleLogic.RunSelfTest() && ok;
+            Console.WriteLine(ok ? "TEST-VMIC-LOGIC PASS" : "TEST-VMIC-LOGIC FAIL");
+            return ok ? 0 : 1;
+        }
+    }
+
+    // ---------------- 字幕方向（纯逻辑，可单测） ----------------
+    // 字幕窗只显示一路：优先对方 B 路（上原文下中文）；B 路还没有内容时
+    // 显示我方 A 路并带「我：」标记。A/B 绝不写同一行互相覆盖（v1.1.0
+    // 截图字幕上下行语言对不上就是两路混写）。
+    static class SubtitleLogic
+    {
+        public static void Display(string myOrig, string myTrans,
+            string peerOrig, string peerTrans, out string orig, out string trans)
+        {
+            if (!string.IsNullOrEmpty(peerOrig) || !string.IsNullOrEmpty(peerTrans))
+            { orig = peerOrig; trans = peerTrans; }
+            else if (!string.IsNullOrEmpty(myOrig) || !string.IsNullOrEmpty(myTrans))
+            { orig = "我：" + myOrig; trans = "→ " + myTrans; }
+            else { orig = ""; trans = ""; }
+        }
+
+        // 排除自身抓声时，我方原声可能经 Voicemeeter 监听/外放回路混进
+        // 系统抓声被 B 路当对方话翻译。我方麦克风刚活跃且抓声电平不高于
+        // 麦克风电平量级时丢弃该帧；对方真说话（抓声明显高于麦克风）不丢。
+        public static bool ShouldFeedPeer(bool excludeFallback, double peerRms,
+            double micRms, bool micRecentlyActive)
+        {
+            if (!excludeFallback) return true;
+            if (!micRecentlyActive) return true;
+            if (micRms < 0.02) return true;
+            return peerRms > micRms * 1.2;
+        }
+
+        public static bool RunSelfTest()
+        {
+            string o, tr; bool ok = true;
+            Display("你好", "Hello", "", "", out o, out tr);
+            ok = ok && o == "我：你好" && tr == "→ Hello";
+            Display("你好", "Hello", "Yes", "是的", out o, out tr);
+            ok = ok && o == "Yes" && tr == "是的";
+            Display("", "", "", "", out o, out tr);
+            ok = ok && o == "" && tr == "";
+            ok = ok && ShouldFeedPeer(false, 0.01, 0.10, true);
+            ok = ok && ShouldFeedPeer(true, 0.01, 0.10, false);
+            ok = ok && !ShouldFeedPeer(true, 0.05, 0.10, true);
+            ok = ok && ShouldFeedPeer(true, 0.20, 0.10, true);
+            Console.WriteLine("SUBTITLE-LOGIC " + (ok ? "PASS" : "FAIL"));
+            return ok;
+        }
+    }
+
     // ---------------- 控制器：模式管线 ----------------
     class Controller : IDisposable
     {
@@ -326,6 +490,9 @@ namespace LiveCallTranslate
         public string StatusText = "未启动";
         public string CaptureMethod = "—";
         public string EngineState = "—";
+        public string StateA = "—", StateB = "—";
+        public VirtualMicState VirtualMic = VirtualMicState.Checking;
+        public string VirtualMicText = "";
         public double MicLevel, PeerLevel;
         public event Action<string, string> Subtitle; // (original, translated)
         public event Action<string> StatusChanged;
@@ -338,7 +505,10 @@ namespace LiveCallTranslate
         DateTime _peerStartedUtc;
         bool _peerFellBack;
         DateTime _lastAudioToCableUtc = DateTime.MinValue;
-        string _origLine = "", _transLine = "";
+        string _myOrig = "", _myTrans = "", _peerOrig = "", _peerTrans = "";
+        VirtualMicState _vmicPending = VirtualMicState.Checking;
+        int _vmicPendingCount;
+        DateTime _micActiveUntilUtc = DateTime.MinValue;
         readonly object _lock = new object();
 
         public Controller(AppSettings s) { _s = s; }
@@ -387,6 +557,8 @@ namespace LiveCallTranslate
                 {
                     SetStatus(ModeLogic.CurrentLine(Mode.Off, false, null));
                     EngineState = "—"; CaptureMethod = "—";
+                    StateA = StateB = "—";
+                    VirtualMic = VirtualMicState.Checking; VirtualMicText = "";
                     return true;
                 }
                 try
@@ -441,12 +613,17 @@ namespace LiveCallTranslate
             if (micId == null) throw Fail(FailureKind.NoMic, "未找到可用麦克风，请插好耳麦后点「一键修复」复查");
             _mic = CaptureStream.ForEndpoint(micId);
 
+            VirtualMic = VirtualMicState.Checking;
+            VirtualMicText = VirtualMicLogic.StateText(VirtualMic, "", mode);
+            _vmicPending = VirtualMicState.Checking; _vmicPendingCount = 0;
             if (mode == Mode.Normal)
             {
                 EngineState = "直通（无引擎）";
+                StateA = StateB = "直通";
                 _mic.Frames += frames =>
                 {
                     MicLevel = Rms(frames);
+                    if (MicLevel > 0.02) _micActiveUntilUtc = DateTime.UtcNow.AddMilliseconds(400);
                     if (_s.MyVoiceOn && _cable != null) _cable.Write(frames);
                 };
                 if (_peer != null)
@@ -465,7 +642,8 @@ namespace LiveCallTranslate
                 string key = SettingsStore.GetApiKey(_s);
                 if (string.IsNullOrEmpty(key))
                     throw Fail(FailureKind.KeyMissing, "未填谷歌 API Key，请在设置里填入（本机加密保存）");
-                EngineState = "Gemini Live 双会话连接中…";
+                StateA = "连接中"; StateB = "连接中";
+                ComposeEngineState();
                 _liveA = new LiveSession(key, "en");
                 _liveB = new LiveSession(key, "zh");
                 WireLive(_liveA, true);
@@ -475,49 +653,60 @@ namespace LiveCallTranslate
                 _mic.Frames += frames =>
                 {
                     MicLevel = Rms(frames);
+                    if (MicLevel > 0.02) _micActiveUntilUtc = DateTime.UtcNow.AddMilliseconds(400);
                     if (_s.MyVoiceOn && _liveA != null) _liveA.SendAudio48k(frames);
                 };
                 if (_peer != null)
                     _peer.Frames += frames =>
                     {
                         PeerLevel = Rms(frames);
-                        if (_liveB != null) _liveB.SendAudio48k(frames);
+                        bool feed = SubtitleLogic.ShouldFeedPeer(_peerFellBack,
+                            PeerLevel, MicLevel, DateTime.UtcNow < _micActiveUntilUtc);
+                        if (feed && _liveB != null) _liveB.SendAudio48k(frames);
                     };
                 _mic.Start();
                 SetStatus(ModeLogic.CurrentLine(Mode.Translate, false, null) + "｜中文→英文发过去，对方→中文字幕+语音");
             }
 
             // 看门狗：直通与AI解耦，流死了自动重建，AI挂了正常模式不断声
-            _watchdog = new System.Threading.Timer(_ => WatchdogTick(), null, 3000, 3000);
+            _watchdog = new System.Threading.Timer(_ => WatchdogTick(), null, 1000, 2000);
         }
 
         void WireLive(LiveSession s, bool isA)
         {
             s.Status += st =>
             {
-                EngineState = "Gemini Live " + (isA ? "A(中→英) " : "B(对方→中) ") + st;
+                string zh = st == "ready" ? "ready" :
+                    st == "connecting" ? "连接中" :
+                    st == "reconnecting" ? "重连中" :
+                    st == "closed" ? "已关闭" : st;
+                if (isA) StateA = zh; else StateB = zh;
+                ComposeEngineState();
                 var h = StatusChanged; if (h != null) h(StatusText);
             };
             s.Error += (stage, msg) =>
             {
-                EngineState = "引擎错误[" + stage + "] " + Redact.Clean(msg);
+                string err = "失败[" + stage + "] " + Redact.Clean(msg);
+                if (isA) StateA = err; else StateB = err;
                 if (stage == "quota" && !isA)
                 {
                     // 降级状态机雏形：限流先保A路，B路停并明示
                     try { _liveB.Stop(); } catch { }
-                    EngineState = "限流降级：保我方中→英，对方路暂停（字幕不可用）";
+                    StateB = "限流暂停（保A路，字幕不可用）";
                 }
+                ComposeEngineState();
                 var h = StatusChanged; if (h != null) h(StatusText);
             };
             s.InputTranscript += t =>
             {
-                if (isA) { _origLine = TrimLine(_origLine + t); }
-                else { _origLine = TrimLine(_origLine + t); }
+                if (isA) _myOrig = TrimLine(_myOrig + t);
+                else _peerOrig = TrimLine(_peerOrig + t);
                 EmitSubtitle();
             };
             s.OutputTranscript += t =>
             {
-                _transLine = TrimLine(_transLine + t);
+                if (isA) _myTrans = TrimLine(_myTrans + t);
+                else _peerTrans = TrimLine(_peerTrans + t);
                 EmitSubtitle();
             };
             s.Audio24k += audio =>
@@ -550,9 +739,16 @@ namespace LiveCallTranslate
             if (s.Length > 120) s = s.Substring(s.Length - 120);
             return s;
         }
+        void ComposeEngineState()
+        {
+            EngineState = "Gemini Live A(我→英) " + StateA + " · B(对方→中) " + StateB;
+        }
         void EmitSubtitle()
         {
-            var h = Subtitle; if (h != null) h(_origLine, _transLine);
+            string orig, trans;
+            SubtitleLogic.Display(_myOrig, _myTrans, _peerOrig, _peerTrans,
+                out orig, out trans);
+            var h = Subtitle; if (h != null) h(orig, trans);
         }
 
         void StartPeerCaptureLocked()
@@ -579,11 +775,43 @@ namespace LiveCallTranslate
             _peerStartedUtc = DateTime.UtcNow;
         }
 
+        // 虚拟麦占用检测：每 2 秒查 CABLE Output 的录音会话，
+        // 连续两次同结论才翻转状态（防抖，不误报）。
+        void CheckVirtualMicLocked()
+        {
+            var cableOut = AudioDevices.FindCableOutput();
+            List<CaptureSessionInfo> sessions = cableOut == null
+                ? null : AudioDevices.ListCaptureSessions(cableOut.Id);
+            string label;
+            var now = VirtualMicLogic.Evaluate(sessions,
+                Process.GetCurrentProcess().Id, out label);
+            if (now == _vmicPending) _vmicPendingCount++;
+            else { _vmicPending = now; _vmicPendingCount = 1; }
+            if (_vmicPendingCount >= 2 && now != VirtualMic)
+            {
+                VirtualMic = now;
+                VirtualMicText = VirtualMicLogic.StateText(now, label, CurrentMode);
+                var h = StatusChanged; if (h != null) h(StatusText);
+            }
+            else if (VirtualMic != VirtualMicState.Checking &&
+                     _vmicPendingCount >= 2)
+            {
+                // 占用者变化（如 Chrome->Teams）时刷新文案
+                string text = VirtualMicLogic.StateText(VirtualMic, label, CurrentMode);
+                if (text != VirtualMicText)
+                {
+                    VirtualMicText = text;
+                    var h = StatusChanged; if (h != null) h(StatusText);
+                }
+            }
+        }
+
         void WatchdogTick()
         {
             lock (_lock)
             {
                 if (CurrentMode == Mode.Off) return;
+                try { CheckVirtualMicLocked(); } catch { }
                 try
                 {
                     // INCLUDE 全零检测：8秒样本全零则降级 EXCLUDE 并明示
@@ -652,6 +880,8 @@ namespace LiveCallTranslate
                 sb.AppendLine("状态: " + ctl.StatusText);
                 sb.AppendLine("抓声方式: " + ctl.CaptureMethod);
                 sb.AppendLine("引擎状态: " + ctl.EngineState);
+                sb.AppendLine("虚拟麦占用: " + (ctl.CurrentMode == Mode.Off
+                    ? "未启动模式，不检测" : ctl.VirtualMicText));
             }
             sb.AppendLine("提示: Teams 噪声抑制建议调低/关；通话时关其他出声标签页防混音；戴耳机防回音。");
             sb.AppendLine("通话软件里麦克风选 CABLE Output（只选一次）。");
