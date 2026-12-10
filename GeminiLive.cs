@@ -825,6 +825,8 @@ namespace LiveCallTranslate
             string resumption = string.IsNullOrEmpty(handle)
                 ? "{}"
                 : "{\"handle\":\"" + EscapeJson(handle) + "\"}";
+            // 简体中文靠 targetLanguageCode=zh-CN（调用方映射）+ 字幕繁转简兜底；
+            // 不加未验通的 systemInstruction，避免 setup 被拒断 B 路。
             return "{\"setup\":{" +
                 "\"model\":\"" + EscapeJson(m) + "\"," +
                 "\"generationConfig\":{" +
