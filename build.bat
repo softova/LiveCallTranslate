@@ -1,5 +1,5 @@
 @echo off
-rem LiveCallTranslate v1.1.0 build (.NET Framework 4.8 csc, single exe)
+rem LiveCallTranslate v1.1.1 build (.NET Framework 4.8 csc, single exe)
 set CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
 if not exist "%CSC%" set CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe
 "%CSC%" /nologo /target:exe /out:LiveCallTranslate.exe ^
