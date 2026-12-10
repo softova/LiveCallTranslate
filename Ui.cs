@@ -1,6 +1,7 @@
-// 通话同传 LiveCallTranslate v1.1.1 界面层
+// 通话同传 LiveCallTranslate v1.2.0 界面层
 // 设计：深青→蓝渐变 + 橙色点缀，与 Logo 统一；字大按钮大，高缩放不截断。
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -296,6 +297,11 @@ namespace LiveCallTranslate
         internal bool SubtitleOpenForTest { get { return _subtitle != null && !_subtitle.IsDisposed; } }
         LevelBar _micBar, _peerBar;
         ToggleSwitch _chkMy, _chkWeb, _chkPeer;
+        ComboBox _cmbMyLang, _cmbPeerLang;
+        ToggleSwitch _chkThink;
+        Button _btnRoute1, _btnRoute2;
+        Label _routeHint;
+        Label _thinkState;
         TrackBar _volMy, _volWeb, _volPeer;
         SubtitleForm _subtitle;
         System.Windows.Forms.Timer _uiTimer;
@@ -315,9 +321,10 @@ namespace LiveCallTranslate
 
             var root = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6,
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 8,
                 Padding = new Padding(0), AutoScroll = true, BackColor = Theme.Bg
             };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             for (int i = 0; i < 5; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             Controls.Add(root);
@@ -358,10 +365,11 @@ namespace LiveCallTranslate
 
             var body = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5,
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6,
                 Padding = new Padding(20, 14, 20, 16), BackColor = Theme.Bg
             };
-            for (int i = 0; i < 4; i++) body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            for (int i = 0; i < 7; i++) body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.Controls.Add(body, 0, 1);
             root.SetRowSpan(body, 5);
@@ -370,12 +378,93 @@ namespace LiveCallTranslate
             modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             _btnNormal = new ModeCard { Name = "btnNormal", Title = "正常模式", Sub = "原声直通\r\n我说话对方听见" };
-            _btnTranslate = new ModeCard { Name = "btnTranslate", Title = "翻译模式", Sub = "中文 → 英文发过去\r\n对方 → 中文字幕+语音" };
+            _btnTranslate = new ModeCard { Name = "btnTranslate", Title = "翻译模式", Sub = Langs.Name(_s.MyLang) + " → " + Langs.Name(_s.PeerLang) + "发过去\r\n对方 → " + Langs.Name(_s.MyLang) + "字幕+语音" };
             _btnNormal.Click += (o, e) => SwitchMode(Mode.Normal);
             _btnTranslate.Click += (o, e) => SwitchMode(Mode.Translate);
             modes.Controls.Add(_btnNormal, 0, 0);
             modes.Controls.Add(_btnTranslate, 1, 0);
             body.Controls.Add(modes, 0, 0);
+
+            // 语言选择：我的语言 / 对方语言
+            var langPanel = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, ColumnCount = 4, AutoSize = true,
+                BackColor = Theme.Bg, Margin = new Padding(6, 10, 6, 0)
+            };
+            langPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 17));
+            langPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
+            langPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 17));
+            langPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
+            _cmbMyLang = LangCombo("cmbMyLang", false, _s.MyLang);
+            _cmbPeerLang = LangCombo("cmbPeerLang", true, _s.PeerLang);
+            langPanel.Controls.Add(LangLabel("我的语言"), 0, 0);
+            langPanel.Controls.Add(_cmbMyLang, 1, 0);
+            langPanel.Controls.Add(LangLabel("对方语言"), 2, 0);
+            langPanel.Controls.Add(_cmbPeerLang, 3, 0);
+            _cmbMyLang.SelectedIndexChanged += (o, e) => OnLangChanged();
+            _cmbPeerLang.SelectedIndexChanged += (o, e) => OnLangChanged();
+            body.Controls.Add(langPanel, 0, 1);
+
+            // 思考模式开关（醒目）：开=我说话走思考路，关=正常同传
+            var thinkPanel = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, ColumnCount = 3, AutoSize = true,
+                BackColor = Theme.Bg, Margin = new Padding(6, 8, 6, 0)
+            };
+            thinkPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62));
+            thinkPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76));
+            thinkPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38));
+            var thinkLabel = new Label
+            {
+                Text = "思考模式\r\n开：我说话先思考/查询，再用对方语言说给对方（关=正常同传）",
+                AutoSize = true, ForeColor = Theme.Ink, BackColor = Color.Transparent,
+                Font = new Font(Theme.FontName, 11.5f, FontStyle.Bold),
+                Anchor = AnchorStyles.Left, MaximumSize = new Size(360, 0)
+            };
+            _chkThink = new ToggleSwitch { Name = "chkThink", Checked = _s.ThinkMode };
+            _thinkState = new Label
+            {
+                Name = "thinkState", AutoSize = true, BackColor = Color.Transparent,
+                Font = new Font(Theme.FontName, 12f, FontStyle.Bold),
+                Anchor = AnchorStyles.Left
+            };
+            _chkThink.CheckedChanged += (o, e) =>
+            {
+                _s.ThinkMode = _chkThink.Checked;
+                SettingsStore.Save(_s);
+                SyncThinkState();
+                RefreshStatus();
+            };
+            thinkPanel.Controls.Add(thinkLabel, 0, 0);
+            thinkPanel.Controls.Add(_chkThink, 1, 0);
+            thinkPanel.Controls.Add(_thinkState, 2, 0);
+            body.Controls.Add(thinkPanel, 0, 2);
+
+            // 路线模式一/二标签：自检自动推荐，可手动切换落盘
+            var routePanel = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, ColumnCount = 2, AutoSize = true,
+                BackColor = Theme.Bg, Margin = new Padding(6, 8, 6, 0)
+            };
+            routePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            routePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            _btnRoute1 = RouteButton("btnRoute1",
+                "模式一 · 有 Voicemeeter\r\n扬声器 AUX Input + 关 A1");
+            _btnRoute2 = RouteButton("btnRoute2",
+                "模式二 · 无 Voicemeeter\r\n扬声器 CABLE In 16ch");
+            _btnRoute1.Click += (o, e) => SetRoute(1);
+            _btnRoute2.Click += (o, e) => SetRoute(2);
+            routePanel.Controls.Add(_btnRoute1, 0, 0);
+            routePanel.Controls.Add(_btnRoute2, 1, 0);
+            _routeHint = new Label
+            {
+                Name = "routeHint", AutoSize = true, BackColor = Color.Transparent,
+                ForeColor = Theme.Muted, Font = new Font(Theme.FontName, 10f),
+                Margin = new Padding(6, 4, 6, 0), MaximumSize = new Size(560, 0)
+            };
+            routePanel.Controls.Add(_routeHint, 0, 1);
+            routePanel.SetColumnSpan(_routeHint, 2);
+            body.Controls.Add(routePanel, 0, 3);
 
             var statusCard = new RoundedPanel
             {
@@ -427,7 +516,7 @@ namespace LiveCallTranslate
             statusFlow.Controls.Add(_micWarn);
             statusFlow.Controls.Add(_btnRepair);
             statusCard.Controls.Add(statusFlow);
-            body.Controls.Add(statusCard, 0, 1);
+            body.Controls.Add(statusCard, 0, 4);
 
             var ctrlCard = new RoundedPanel
             {
@@ -435,12 +524,16 @@ namespace LiveCallTranslate
                 Margin = new Padding(6, 8, 6, 6), Padding = new Padding(16, 10, 16, 10)
             };
             var ctrls = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, AutoSize = true, BackColor = Color.Transparent };
-            ctrls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190));
+            ctrls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 230));
             ctrls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76));
             ctrls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            _chkMy = AddControlRow(ctrls, 0, "我的声音", _s.MyVoiceOn, _s.MyVoiceVol, out _volMy);
-            _chkWeb = AddControlRow(ctrls, 1, "网页声音给对方", _s.WebVoiceOn, _s.WebVoiceVol, out _volWeb);
-            _chkPeer = AddControlRow(ctrls, 2, "对方声音（中文）", _s.PeerVoiceOn, _s.PeerVoiceVol, out _volPeer);
+            _chkMy = AddControlRow(ctrls, 0, "我的声音\r\n我的英文发给对方", _s.MyVoiceOn, _s.MyVoiceVol, out _volMy);
+            _chkWeb = AddControlRow(ctrls, 1, "网页声音给对方\r\n共享网页声", _s.WebVoiceOn, _s.WebVoiceVol, out _volWeb);
+            _chkPeer = AddControlRow(ctrls, 2, "对方声音（中文）\r\n中文播报进耳机，关=只看字幕", _s.PeerVoiceOn, _s.PeerVoiceVol, out _volPeer);
+            var tips = new ToolTip();
+            tips.SetToolTip(_chkMy, "我的声音：我说的中文译成英文发给对方。关掉对方听不到我的英文。");
+            tips.SetToolTip(_chkWeb, "网页声音给对方：把网页/共享的声音也发给对方。");
+            tips.SetToolTip(_chkPeer, "对方声音（中文）：对方的话译成中文语音进耳机。关掉只看字幕、不播报。");
             _chkMy.Name = "chkMy"; _chkWeb.Name = "chkWeb"; _chkPeer.Name = "chkPeer";
             _volMy.Name = "volMy"; _volWeb.Name = "volWeb"; _volPeer.Name = "volPeer";
             _chkMy.CheckedChanged += (o, e) => { _s.MyVoiceOn = _chkMy.Checked; SaveAndApply(); };
@@ -462,7 +555,7 @@ namespace LiveCallTranslate
             ctrlFlow.Controls.Add(ctrls);
             ctrlFlow.Controls.Add(bars);
             ctrlCard.Controls.Add(ctrlFlow);
-            body.Controls.Add(ctrlCard, 0, 2);
+            body.Controls.Add(ctrlCard, 0, 5);
 
             var btns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, AutoSize = true, BackColor = Theme.Bg };
             for (int i = 0; i < 4; i++) btns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
@@ -490,26 +583,26 @@ namespace LiveCallTranslate
             bSub.Click += (o, e) => ToggleSubtitle();
             bSet.Click += (o, e) => OpenSettings();
             btns.Controls.Add(bFix, 0, 0); btns.Controls.Add(bSelf, 1, 0); btns.Controls.Add(bSub, 2, 0); btns.Controls.Add(bSet, 3, 0);
-            body.Controls.Add(btns, 0, 3);
+            body.Controls.Add(btns, 0, 6);
 
             var foot = new Label
             {
-                Text = "戴耳机防回音 · 通话时关其他出声的浏览器标签页防混音 · Teams 噪声抑制建议调低/关",
+                Text = FooterText(),
                 ForeColor = Theme.Muted, AutoSize = true, Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.TopCenter,
                 Font = new Font(Theme.FontName, 9.5f), Margin = new Padding(6, 10, 6, 0)
             };
-            body.Controls.Add(foot, 0, 4);
+            body.Controls.Add(foot, 0, 7);
 
             _ctl.StatusChanged += t =>
             {
                 if (IsDisposed) return;
                 try { BeginInvoke((Action)(() => RefreshStatus())); } catch { }
             };
-            _ctl.Subtitle += (orig, trans) =>
+            _ctl.Subtitle += (isMine, orig, trans) =>
             {
                 if (_subtitle == null || _subtitle.IsDisposed) return;
-                try { _subtitle.BeginInvoke((Action)(() => _subtitle.SetText(orig, trans))); } catch { }
+                try { _subtitle.BeginInvoke((Action)(() => _subtitle.AddFragment(isMine, orig, trans))); } catch { }
             };
 
             _uiTimer = new System.Windows.Forms.Timer { Interval = 150 };
@@ -530,6 +623,10 @@ namespace LiveCallTranslate
                 if (_startupChecked) return;
                 _startupChecked = true;
                 try { RunStartupHealth(); }
+                catch (Exception ex) { CrashLog.Write("启动自检", ex); }
+                try { Updater.CleanupOld(); CheckUpdateAsync(false); }
+                catch (Exception ex) { CrashLog.Write("自动更新", ex); }
+                if (false) try { RunStartupHealth(); }
                 catch (Exception ex) { CrashLog.Write("启动自检", ex); }
             };
 
@@ -588,6 +685,155 @@ namespace LiveCallTranslate
             SettingsStore.Save(_s);
             _ctl.ApplyVolumes();
         }
+        class LangItem
+        {
+            public string Code; string _n;
+            public LangItem(string c, string n) { Code = c; _n = n; }
+            public override string ToString() { return _n; }
+        }
+        static Label LangLabel(string t)
+        {
+            return new Label
+            {
+                Text = t, AutoSize = true, Anchor = AnchorStyles.Left,
+                ForeColor = Theme.Ink, Font = new Font(Theme.FontName, 11.5f, FontStyle.Bold),
+                BackColor = Color.Transparent, Margin = new Padding(0, 8, 0, 8)
+            };
+        }
+        static ComboBox LangCombo(string name, bool withAuto, string selected)
+        {
+            var cb = new ComboBox
+            {
+                Name = name, DropDownStyle = ComboBoxStyle.DropDownList,
+                Dock = DockStyle.Fill, Font = new Font(Theme.FontName, 11.5f),
+                Margin = new Padding(0, 4, 8, 4)
+            };
+            if (withAuto) cb.Items.Add(new LangItem("auto", "自动检测"));
+            foreach (var l in Langs.All) cb.Items.Add(new LangItem(l[0], l[1]));
+            cb.SelectedIndex = 0;
+            for (int i = 0; i < cb.Items.Count; i++)
+                if (((LangItem)cb.Items[i]).Code == selected) { cb.SelectedIndex = i; break; }
+            return cb;
+        }
+        static string FooterText()
+        {
+            int route = VirtualMicLogic.EffectiveRoute(SettingsStore.Load());
+            bool noVm = route == 2; string spk = VirtualMicLogic.SpeakerForRoute(route);
+            return "模式" + (route == 1 ? "一" : "二") + " · 麦克风=CABLE Output · 扬声器=" + spk +
+                   (noVm ? "（不用装 Voicemeeter）" : " 且关 AUX 路 A1") +
+                   " · 不要在 WhatsApp 里静音，静音用本软件开关";
+        }
+        static Button RouteButton(string name, string text)
+        {
+            var b = new Button
+            {
+                Name = name, Text = text, Height = 58, Dock = DockStyle.Fill,
+                Margin = new Padding(3), FlatStyle = FlatStyle.Flat,
+                Font = new Font(Theme.FontName, 11f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            b.FlatAppearance.BorderSize = 2;
+            return b;
+        }
+        void SetRoute(int route)
+        {
+            _s.RouteMode = route;
+            SettingsStore.Save(_s);
+            SyncRoute();
+            RefreshStatus();
+        }
+        void SyncRoute()
+        {
+            if (_btnRoute1 == null) return;
+            int eff = VirtualMicLogic.EffectiveRoute(_s);
+            int rec = VirtualMicLogic.RecommendedRoute();
+            foreach (var pair in new[] { new { B = _btnRoute1, R = 1 },
+                                         new { B = _btnRoute2, R = 2 } })
+            {
+                bool sel = eff == pair.R;
+                pair.B.BackColor = sel ? Theme.Teal : Theme.Card;
+                pair.B.ForeColor = sel ? Color.White : Theme.Ink;
+                pair.B.FlatAppearance.BorderColor = sel
+                    ? Color.FromArgb(230, 110, 0) : Theme.Border;
+            }
+            _routeHint.Text = "自检推荐模式" + (rec == 1 ? "一（检测到 Voicemeeter）"
+                : "二（未装 Voicemeeter，不用多装）") +
+                " · 当前模式" + (eff == 1 ? "一" : "二") +
+                (_s.RouteMode == 0 ? "（自动）" : "（手动）") +
+                " · 通话软件扬声器选 " + VirtualMicLogic.SpeakerForRoute(eff);
+        }
+        internal void CheckUpdateAsync(bool manual)
+        {
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var info = Updater.CheckLatest();
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (!string.IsNullOrEmpty(info.Error))
+                        {
+                            if (manual) MessageBox.Show("检查更新失败：" + info.Error);
+                            return;
+                        }
+                        if (Updater.CompareVersion(info.Version, Program.Version) <= 0)
+                        {
+                            if (manual) MessageBox.Show("已是最新版 v" + Program.Version);
+                            return;
+                        }
+                        if (!manual && !_s.AutoCheckUpdate) return;
+                        var ans = MessageBox.Show(
+                            "发现新版 v" + info.Version + "（当前 v" + Program.Version +
+                            "）。现在一键更新并重启？", "自动更新",
+                            MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                        if (ans != DialogResult.Yes) return;
+                        System.Threading.ThreadPool.QueueUserWorkItem(__ =>
+                        {
+                            string err = Updater.DownloadAndApply(info);
+                            try
+                            {
+                                BeginInvoke((Action)(() =>
+                                {
+                                    if (err == "") { Close(); Application.Exit(); }
+                                    else MessageBox.Show(err);
+                                }));
+                            }
+                            catch { }
+                        });
+                    }));
+                }
+                catch { }
+            });
+        }
+        void SyncThinkState()
+        {
+            if (_thinkState == null) return;
+            _thinkState.Text = _s.ThinkMode ? "思考模式：开" : "思考模式：关";
+            _thinkState.ForeColor = _s.ThinkMode
+                ? Color.FromArgb(230, 110, 0) : Theme.Muted;
+        }
+        void OnLangChanged()
+        {
+            try
+            {
+                if (_cmbMyLang.SelectedItem is LangItem)
+                    _s.MyLang = ((LangItem)_cmbMyLang.SelectedItem).Code;
+                if (_cmbPeerLang.SelectedItem is LangItem)
+                    _s.PeerLang = ((LangItem)_cmbPeerLang.SelectedItem).Code;
+                _btnTranslate.Sub = Langs.Name(_s.MyLang) + " → " + Langs.Name(_s.PeerLang) +
+                    "发过去\r\n对方 → " + Langs.Name(_s.MyLang) + "字幕+语音";
+                _btnTranslate.Invalidate();
+                SettingsStore.Save(_s);
+                if (_ctl.CurrentMode == Mode.Translate)
+                {
+                    // 运行中换语言：重启翻译会话使新方向生效
+                    _ctl.SetMode(Mode.Off);
+                    _ctl.SetMode(Mode.Translate);
+                    SyncModeCards(); RefreshStatus();
+                }
+            }
+            catch (Exception ex) { CrashLog.Write("语言切换", ex); }
+        }
         void SwitchMode(Mode m)
         {
           try { SwitchModeCore(m); }
@@ -636,15 +882,20 @@ namespace LiveCallTranslate
         }
         void RefreshStatus()
         {
+            SyncThinkState();
+            SyncRoute();
             _status.Text = _ctl.StatusText;
             _engine.Text = "引擎：" + _ctl.EngineState + "　抓声：" + _ctl.CaptureMethod;
             // 虚拟麦占用：运行中常驻显示，占用绿/未占用红/检测中黄
             bool micShow = _ctl.CurrentMode != Mode.Off &&
-                           !string.IsNullOrEmpty(_ctl.VirtualMicText);
+                           (!string.IsNullOrEmpty(_ctl.VirtualMicText) ||
+                            !string.IsNullOrEmpty(_ctl.MuteHint));
             _micWarn.Visible = micShow;
             if (micShow)
             {
-                _micWarn.Text = _ctl.VirtualMicText;
+                _micWarn.Text = _ctl.VirtualMicText +
+                    (!string.IsNullOrEmpty(_ctl.MuteHint)
+                        ? "\r\n" + _ctl.MuteHint : "");
                 _micWarn.ForeColor =
                     _ctl.VirtualMic == VirtualMicState.Occupied ? Theme.GreenText :
                     _ctl.VirtualMic == VirtualMicState.NotOccupied ? Theme.RedText :
@@ -759,84 +1010,159 @@ namespace LiveCallTranslate
         {
             if (_subtitle == null || _subtitle.IsDisposed)
             {
-                _subtitle = new SubtitleForm();
+                _subtitle = new SubtitleForm(_s);
                 try { _subtitle.Show(this); } catch { _subtitle.Show(); }
             }
             else { _subtitle.Close(); _subtitle = null; }
         }
     }
 
-    // ---------------- 悬浮字幕窗 ----------------
+    // ---------------- 悬浮字幕窗（聊天记录式，双向） ----------------
     class SubtitleForm : Form
     {
-        Label _orig, _trans, _foot;
-        Point _drag;
-        public SubtitleForm()
+        class Entry { public bool Mine; public string Orig = ""; public string Trans = ""; public DateTime LastUtc; }
+        readonly List<Entry> _entries = new List<Entry>();
+        readonly RichTextBox _box;
+        readonly AppSettings _s;
+        int _fontSize;
+        bool _stickBottom = true;
+        public int FontSizeForTest { get { return _fontSize; } }
+        public int EntryCountForTest { get { return _entries.Count; } }
+        public string TextForTest { get { return _box.Text; } }
+
+        public SubtitleForm() : this(SettingsStore.Load()) { }
+        public SubtitleForm(AppSettings s)
         {
+            _s = s ?? new AppSettings();
+            _fontSize = Math.Max(12, Math.Min(32, _s.SubtitleFontSize));
             Text = "通话同传字幕";
             Icon = Theme.LoadIcon();
             TopMost = true;
-            FormBorderStyle = FormBorderStyle.None;
+            FormBorderStyle = FormBorderStyle.Sizable;
             BackColor = Color.FromArgb(13, 26, 38);
-            Size = new Size(760, 200);
-            MinimumSize = new Size(400, 130);
+            Size = new Size(Math.Max(480, _s.SubtitleWidth), Math.Max(280, _s.SubtitleHeight));
+            MinimumSize = new Size(420, 240);
             StartPosition = FormStartPosition.Manual;
             var wa = Screen.PrimaryScreen != null
                 ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 800);
-            Location = new Point((wa.Width - Width) / 2, wa.Height - Height - 60);
+            Location = new Point(Math.Max(0, (wa.Width - Width) / 2),
+                                 Math.Max(0, wa.Height - Height - 40));
 
-            var accent = new Panel
+            var head = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Color.FromArgb(18, 36, 52) };
+            var title = new Label
             {
-                Dock = DockStyle.Left, Width = 8, BackColor = Theme.Orange
-            };
-            var stack = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
-                Padding = new Padding(20, 14, 20, 10), BackColor = Color.Transparent
-            };
-            stack.RowStyles.Add(new RowStyle(SizeType.Percent, 38));
-            stack.RowStyles.Add(new RowStyle(SizeType.Percent, 44));
-            stack.RowStyles.Add(new RowStyle(SizeType.Percent, 18));
-            _orig = new Label
-            {
-                Dock = DockStyle.Fill, ForeColor = Color.FromArgb(159, 180, 204),
-                Font = new Font(Theme.FontName, 13f), Text = "（原文）",
+                Text = "● 字幕（我=蓝 / 对方=橙）· 可拖边框缩放 · 双击关闭",
+                ForeColor = Color.FromArgb(190, 210, 230), AutoSize = true,
+                Font = new Font(Theme.FontName, 10.5f), Location = new Point(14, 12),
                 BackColor = Color.Transparent
             };
-            _trans = new Label
+            var btnMinus = FontButton("A-", "btnFontMinus");
+            var btnPlus = FontButton("A+", "btnFontPlus");
+            btnMinus.Click += (o, e) => ChangeFont(-2);
+            btnPlus.Click += (o, e) => ChangeFont(2);
+            head.Controls.Add(title); head.Controls.Add(btnMinus); head.Controls.Add(btnPlus);
+            head.Resize += (o, e) =>
             {
-                Dock = DockStyle.Fill, ForeColor = Color.White,
-                Font = new Font(Theme.FontName, 21f, FontStyle.Bold),
-                Text = "（译文）", BackColor = Color.Transparent
+                btnPlus.Location = new Point(head.Width - 58, 6);
+                btnMinus.Location = new Point(head.Width - 112, 6);
             };
-            _foot = new Label
-            {
-                Dock = DockStyle.Fill, ForeColor = Color.FromArgb(126, 142, 163),
-                Font = new Font(Theme.FontName, 9.5f),
-                Text = "● 通话同传 · 可拖动 · 双击关闭", BackColor = Color.Transparent
-            };
-            stack.Controls.Add(_orig, 0, 0);
-            stack.Controls.Add(_trans, 0, 1);
-            stack.Controls.Add(_foot, 0, 2);
-            Controls.Add(stack);
-            Controls.Add(accent);
 
-            foreach (Control c in new Control[] { this, stack, _orig, _trans, _foot })
+            _box = new RichTextBox
             {
-                c.MouseDown += (o, e) => { _drag = e.Location; };
-                c.MouseMove += (o, e) =>
+                Name = "subtitleBox", Dock = DockStyle.Fill, ReadOnly = true,
+                BackColor = Color.FromArgb(13, 26, 38), ForeColor = Color.White,
+                BorderStyle = BorderStyle.None, ScrollBars = RichTextBoxScrollBars.Vertical,
+                Font = new Font(Theme.FontName, _fontSize)
+            };
+            _box.MouseWheel += (o, e) => { _stickBottom = e.Delta < 0; };
+            _box.DoubleClick += (o, e) => Close();
+            Controls.Add(_box);
+            Controls.Add(head);
+            FormClosing += (o, e) =>
+            {
+                try
                 {
-                    if (e.Button == MouseButtons.Left)
-                        Location = new Point(Location.X + e.X - _drag.X,
-                                             Location.Y + e.Y - _drag.Y);
-                };
-                c.DoubleClick += (o, e) => Close();
-            }
+                    _s.SubtitleWidth = Width; _s.SubtitleHeight = Height;
+                    _s.SubtitleFontSize = _fontSize;
+                    SettingsStore.Save(_s);
+                } catch { }
+            };
+            Render();
         }
-        public void SetText(string orig, string trans)
+        Button FontButton(string text, string name)
         {
-            if (!string.IsNullOrEmpty(orig)) _orig.Text = orig;
-            if (!string.IsNullOrEmpty(trans)) _trans.Text = trans;
+            return new Button
+            {
+                Name = name, Text = text, Size = new Size(48, 32),
+                FlatStyle = FlatStyle.Flat, BackColor = Theme.Teal,
+                ForeColor = Color.White, Cursor = Cursors.Hand,
+                Font = new Font(Theme.FontName, 11f, FontStyle.Bold)
+            };
+        }
+        void ChangeFont(int delta)
+        {
+            _fontSize = Math.Max(12, Math.Min(32, _fontSize + delta));
+            Render();
+        }
+        // 流式片段：同侧 3 秒内并入当前条，超时或换侧新建一条（聊天记录）
+        public void AddFragment(bool mine, string origFrag, string transFrag)
+        {
+            if (string.IsNullOrEmpty(origFrag) && string.IsNullOrEmpty(transFrag)) return;
+            Entry cur = _entries.Count > 0 ? _entries[_entries.Count - 1] : null;
+            if (cur == null || cur.Mine != mine ||
+                (DateTime.UtcNow - cur.LastUtc).TotalSeconds > 3.0)
+            {
+                cur = new Entry { Mine = mine };
+                _entries.Add(cur);
+                if (_entries.Count > 200) _entries.RemoveAt(0);
+            }
+            if (!string.IsNullOrEmpty(origFrag)) cur.Orig += origFrag;
+            if (!string.IsNullOrEmpty(transFrag)) cur.Trans += transFrag;
+            cur.LastUtc = DateTime.UtcNow;
+            Render();
+        }
+        public void SetText(string orig, string trans) { AddFragment(false, orig, trans); }
+        void Render()
+        {
+            try
+            {
+                int scrollPos = _box.SelectionStart;
+                _box.Clear();
+                if (_entries.Count == 0)
+                {
+                    Append("（开始通话后，我和对方的话都会显示在这里，可上翻看历史）",
+                        Color.FromArgb(140, 160, 185), _fontSize - 3, false);
+                }
+                foreach (var en in _entries)
+                {
+                    Append(en.Mine ? "我（" + Langs.Name(_s.MyLang) + "） " : "对方（" + Langs.Name(_s.PeerLang) + "） ",
+                        en.Mine ? Color.FromArgb(96, 190, 255) : Theme.Orange,
+                        _fontSize - 2, true);
+                    if (en.Orig.Length > 0)
+                        Append(en.Orig + "\n", Color.FromArgb(159, 180, 204),
+                            Math.Max(10, _fontSize - 5), false);
+                    else Append("\n", Color.White, _fontSize, false);
+                    if (en.Trans.Length > 0)
+                        Append(en.Trans + "\n", Color.White, _fontSize, true);
+                    Append("\n", Color.White, 6, false);
+                }
+                if (_stickBottom)
+                {
+                    _box.SelectionStart = _box.TextLength;
+                    _box.ScrollToCaret();
+                }
+                else _box.SelectionStart = Math.Min(scrollPos, _box.TextLength);
+            }
+            catch { }
+        }
+        void Append(string text, Color color, int size, bool bold)
+        {
+            _box.SelectionStart = _box.TextLength;
+            _box.SelectionLength = 0;
+            _box.SelectionColor = color;
+            _box.SelectionFont = new Font(Theme.FontName, Math.Max(8, size),
+                bold ? FontStyle.Bold : FontStyle.Regular);
+            _box.AppendText(text);
         }
     }
 
@@ -935,9 +1261,17 @@ namespace LiveCallTranslate
             row("翻译引擎", tier);
             hint("GeminiLive = 一把谷歌 Key 全包；Modular / Offline 后续版本实现");
 
+            var keyType = new ComboBox { Name = "cmbKeyType", DropDownStyle = ComboBoxStyle.DropDownList };
+            keyType.Items.AddRange(new object[] {
+                "Gemini API Key（推荐，模型最新）",
+                "Vertex Express Key（API合集里的 Vertex 钥匙）" });
+            keyType.SelectedIndex = s.KeyType == "Vertex" ? 1 : 0;
+            row("Key 类型", keyType);
+            hint("只能用谷歌的两种 Key。API合集里其他厂商（NVIDIA/Cohere/Cloudflare 等）不支持实时语音，不要填。Vertex 走 3.5 同传模型，Gemini 走 4 同传模型。");
+
             var keyBox = new TextBox { Name = "txtKey", UseSystemPasswordChar = true };
             keyBox.Text = SettingsStore.HasApiKey(s) ? "********" : "";
-            row("谷歌 API Key", keyBox);
+            row("API Key", keyBox);
             hint(SettingsStore.HasApiKey(s)
                 ? "已保存（本机加密）。不改就别动这一格；清空保存 = 删除。"
                 : "填入后本机加密保存，不上传、不进日志。");
@@ -968,7 +1302,7 @@ namespace LiveCallTranslate
                 btnTest.Enabled = false; btnTest.Text = "测试中…";
                 ThreadPool.QueueUserWorkItem(_ =>
                 {
-                    string result = LiveProbe.TestKey(k, 15000);
+                    string result = LiveProbe.TestKey(k, 15000, keyType.SelectedIndex == 1);
                     try
                     {
                         BeginInvoke((Action)(() =>
@@ -1039,12 +1373,54 @@ namespace LiveCallTranslate
                 ForeColor = Theme.Ink, Cursor = Cursors.Hand
             };
             btnUpdate.FlatAppearance.BorderColor = Theme.Border;
+            btnUpdate.Name = "btnCheckUpdate";
             btnUpdate.Click += (o, e) =>
             {
-                try { Process.Start(Program.UpdateUrl); }
-                catch { try { MessageBox.Show(Program.UpdateUrl); } catch { } }
+                btnUpdate.Text = "正在检查…";
+                System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    var info = Updater.CheckLatest();
+                    try
+                    {
+                        BeginInvoke((Action)(() =>
+                        {
+                            btnUpdate.Text = "检查更新（当前 v" + Program.Version + "）";
+                            if (!string.IsNullOrEmpty(info.Error))
+                            { MessageBox.Show("检查更新失败：" + info.Error); return; }
+                            if (Updater.CompareVersion(info.Version, Program.Version) <= 0)
+                            { MessageBox.Show("已是最新版 v" + Program.Version); return; }
+                            var ans = MessageBox.Show("发现新版 v" + info.Version +
+                                "，现在一键更新并重启？", "自动更新",
+                                MessageBoxButtons.YesNo);
+                            if (ans != DialogResult.Yes) return;
+                            System.Threading.ThreadPool.QueueUserWorkItem(__ =>
+                            {
+                                string err = Updater.DownloadAndApply(info);
+                                try
+                                {
+                                    BeginInvoke((Action)(() =>
+                                    {
+                                        if (err == "") Application.Exit();
+                                        else MessageBox.Show(err);
+                                    }));
+                                }
+                                catch { }
+                            });
+                        }));
+                    }
+                    catch { }
+                });
             };
             row("", btnUpdate);
+            var chkAutoUpdate = new CheckBox
+            {
+                Name = "chkAutoUpdate", Text = "启动时自动检查更新",
+                Checked = s.AutoCheckUpdate, AutoSize = true,
+                BackColor = Theme.Bg, ForeColor = Theme.Ink,
+                Font = new Font(Theme.FontName, 11f)
+            };
+            chkAutoUpdate.CheckedChanged += (o, e) => { s.AutoCheckUpdate = chkAutoUpdate.Checked; };
+            row("", chkAutoUpdate);
 
             var btns = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, BackColor = Color.Transparent };
             var ok = new Button
@@ -1067,6 +1443,7 @@ namespace LiveCallTranslate
             ok.Click += (o, e) =>
             {
                 if (tier.SelectedItem != null) s.EngineTier = tier.SelectedItem.ToString();
+                s.KeyType = keyType.SelectedIndex == 1 ? "Vertex" : "Gemini";
                 if (voice.SelectedItem != null) s.VoiceChoice = voice.SelectedItem.ToString();
                 if (mic.SelectedItem is EndpointItem) s.MicEndpointId = ((EndpointItem)mic.SelectedItem).Id;
                 if (ear.SelectedItem is EndpointItem) s.EarEndpointId = ((EndpointItem)ear.SelectedItem).Id;
